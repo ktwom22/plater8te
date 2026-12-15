@@ -141,12 +141,28 @@
         class="relative border-2 border-dashed border-gray-300 bg-white rounded-2xl p-6 text-center cursor-pointer hover:border-orange-400 transition"
         onclick="document.getElementById('photo-input').click()">
 
-        <input id="photo-input" type="file" name="photo" accept="image/*" capture="environment" class="hidden" required onchange="previewPhoto(this)" />
+        <!-- Primary input: lets mobile users choose from library/files or pick camera -->
+        <input id="photo-input" type="file" name="photo" accept="image/*" class="hidden" required onchange="syncAndPreviewPhoto(this)" />
+        <!-- Dedicated camera input: opens camera directly when tapped -->
+        <input id="camera-input" type="file" accept="image/*" capture="environment" class="hidden" onchange="syncAndPreviewPhoto(this)" />
 
-        <div id="upload-placeholder">
-          <span class="text-3xl block mb-1">📸</span>
-          <span class="text-sm font-semibold text-gray-700 block">Tap to snap or drag & drop a plate</span>
-          <span class="text-xs text-gray-400">JPG, PNG, or phone camera</span>
+        <div id="upload-placeholder" class="space-y-2">
+          <span class="text-3xl block">📸</span>
+          <span class="text-sm font-semibold text-gray-700 block">Choose from library or snap a plate</span>
+          <span class="text-xs text-gray-400 block">JPG, PNG, or drag & drop</span>
+
+          <div class="flex items-center justify-center gap-2 pt-2">
+            <button type="button"
+              onclick="event.stopPropagation(); document.getElementById('photo-input').click();"
+              class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-stone-100 hover:bg-stone-200 text-gray-800">
+              🖼️ Choose Photo
+            </button>
+            <button type="button"
+              onclick="event.stopPropagation(); document.getElementById('camera-input').click();"
+              class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-orange-100 hover:bg-orange-200 text-orange-800">
+              📷 Take Photo
+            </button>
+          </div>
         </div>
 
         <div id="preview-wrapper" class="hidden space-y-2">
@@ -211,9 +227,17 @@ function pickRestaurant(r) {
   document.getElementById('gps-status').textContent = '✅ Selected: ' + r.name;
 }
 
-function previewPhoto(input) {
-  const file = input.files && input.files[0];
+function syncAndPreviewPhoto(sourceInput) {
+  const file = sourceInput.files && sourceInput.files[0];
   if (!file) return;
+
+  const photoInput = document.getElementById('photo-input');
+  if (sourceInput !== photoInput && typeof DataTransfer !== 'undefined') {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    photoInput.files = dt.files;
+  }
+
   const reader = new FileReader();
   reader.onload = (e) => {
     document.getElementById('photo-preview').src = e.target.result;
@@ -243,7 +267,7 @@ dropZone.addEventListener('drop', (e) => {
   const files = e.dataTransfer.files;
   if (files.length) {
     photoInput.files = files;
-    previewPhoto(photoInput);
+    syncAndPreviewPhoto(photoInput);
   }
 });
 </script>
