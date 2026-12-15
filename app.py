@@ -9,11 +9,10 @@ from datetime import datetime, timedelta
 from functools import wraps
 import requests
 from dotenv import load_dotenv
-from flask import Flask, render_template, request, session, redirect, url_for, flash
+from flask import Flask, render_template, request, session, redirect, url_for, flash, send_from_directory
 from openai import OpenAI
 from PIL import Image, ImageEnhance
 from werkzeug.security import generate_password_hash, check_password_hash
-from flask import send_from_directory
 
 load_dotenv()
 
@@ -30,6 +29,12 @@ DB_PATH = os.path.join(DATA_DIR, "platemap.db")
 api_key = os.environ.get("OPENAI_API_KEY")
 client = OpenAI(api_key=api_key) if api_key else None
 GOOGLE_PLACES_API_KEY = os.environ.get("GOOGLE_PLACES_API_KEY", "")
+
+ADMIN_USERNAMES = {
+    u.strip().lower()
+    for u in os.environ.get("ADMIN_USERS", "demo").split(",")
+    if u.strip()
+}
 
 
 # --- SQLITE DATABASE SETUP ---
@@ -145,6 +150,34 @@ def init_db():
             )
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS page_views (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                visitor_id TEXT NOT NULL,
+                user_id INTEGER,
+                username TEXT DEFAULT 'guest',
+                path TEXT NOT NULL,
+                referrer TEXT DEFAULT '',
+                duration_sec INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS engagement_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                visitor_id TEXT NOT NULL,
+                user_id INTEGER,
+                username TEXT DEFAULT 'guest',
+                event_name TEXT NOT NULL,
+                target_label TEXT DEFAULT '',
+                path TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
         for stmt in [
             "ALTER TABLE daily_log ADD COLUMN user_id INTEGER DEFAULT 1",
             "ALTER TABLE public_feed ADD COLUMN user_id INTEGER DEFAULT 1",
@@ -202,9 +235,44 @@ def init_db():
 init_db()
 
 
-# --- AUTH HELPERS ---
+# --- AUTH & ANALYTICS HELPERS ---
 def current_user_id():
     return session.get("user_id")
+
+
+def is_admin_user():
+    uid = current_user_id()
+    uname = (session.get("username") or "").strip().lower()
+    return bool(uid and uname in ADMIN_USERNAMES)
+
+
+def get_or_create_visitor_ids():
+    visitor_id = session.get("visitor_id")
+    if not visitor_id:
+        visitor_id = uuid.uuid4().hex
+        session["visitor_id"] = visitor_id
+    return visitor_id
+
+
+def log_engagement_event(event_name: str, target_label: str = "", path: str = ""):
+    visitor_id = get_or_create_visitor_ids()
+    session_id = session.get("analytics_session_id") or uuid.uuid4().hex
+    uid = current_user_id()
+    uname = session.get("username") or "guest"
+    clean_path = path or request.path or "/"
+    try:
+        with get_db() as conn:
+            conn.execute("""
+                INSERT INTO engagement_events (session_id, visitor_id, user_id, username, event_name, target_label, path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                session_id, visitor_id, uid, uname,
+                event_name[:80], target_label[:160], clean_path[:200],
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ))
+            conn.commit()
+    except Exception as e:
+        print(f"Analytics event error: {e}")
 
 
 def login_required(f):
@@ -214,6 +282,45 @@ def login_required(f):
             return redirect(url_for("login", next=request.path))
         return f(*args, **kwargs)
     return decorated
+
+
+@app.before_request
+def track_page_view():
+    if request.method != "GET":
+        return
+    p = request.path
+    if p.startswith("/static") or p.startswith("/media") or p.startswith("/admin-tracker") or p == "/favicon.ico":
+        return
+    if request.headers.get("HX-Request"):
+        return
+
+    visitor_id = get_or_create_visitor_ids()
+    view_session_id = uuid.uuid4().hex
+    session["analytics_session_id"] = view_session_id
+    session["last_view_id"] = None
+
+    uid = current_user_id()
+    uname = session.get("username") or "guest"
+    ref = (request.referrer or "")[:250]
+
+    try:
+        with get_db() as conn:
+            cur = conn.execute("""
+                INSERT INTO page_views (session_id, visitor_id, user_id, username, path, referrer, duration_sec, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+            """, (
+                view_session_id, visitor_id, uid, uname,
+                p[:200], ref, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ))
+            conn.commit()
+            session["last_view_id"] = cur.lastrowid
+    except Exception as e:
+        print(f"Page view tracking error: {e}")
+
+
+@app.route("/media/<filename>")
+def uploaded_media(filename):
+    return send_from_directory(UPLOAD_FOLDER, filename)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -226,6 +333,7 @@ def login():
         if user and check_password_hash(user["password_hash"], password):
             session["user_id"] = user["id"]
             session["username"] = user["username"]
+            log_engagement_event("login", username, "/login")
             return redirect(request.args.get("next") or url_for("feed"))
         flash("Invalid username or password.")
     return render_template("auth.html", mode="login")
@@ -248,6 +356,7 @@ def register():
                 conn.commit()
                 session["user_id"] = cur.lastrowid
                 session["username"] = username
+            log_engagement_event("register", username, "/register")
             return redirect(url_for("feed"))
         except sqlite3.IntegrityError:
             flash("That username is already taken.")
@@ -452,13 +561,25 @@ def render_checklist(meal):
 def inject_user_context():
     uid = current_user_id()
     if not uid:
-        return {"current_user": None, "daily_calories": 0, "daily_goal": 2000, "remaining_calories": 2000}
+        return {
+            "current_user": None,
+            "is_admin": False,
+            "daily_calories": 0,
+            "daily_goal": 2000,
+            "remaining_calories": 2000,
+        }
     today = datetime.now().strftime("%Y-%m-%d")
     with get_db() as conn:
         user = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         if not user:
             session.clear()
-            return {"current_user": None, "daily_calories": 0, "daily_goal": 2000, "remaining_calories": 2000}
+            return {
+                "current_user": None,
+                "is_admin": False,
+                "daily_calories": 0,
+                "daily_goal": 2000,
+                "remaining_calories": 2000,
+            }
         cal = conn.execute(
             "SELECT COALESCE(SUM(calories), 0) FROM daily_log WHERE user_id = ? AND log_date = ?",
             (uid, today)
@@ -466,6 +587,7 @@ def inject_user_context():
     goal = user["daily_goal"]
     return {
         "current_user": user["username"],
+        "is_admin": user["username"].strip().lower() in ADMIN_USERNAMES,
         "daily_calories": cal,
         "daily_goal": goal,
         "remaining_calories": max(0, goal - cal),
@@ -473,7 +595,7 @@ def inject_user_context():
 
 
 # --- FEED + FITS MY MACROS + MAP VIEW + HTMX SOCIAL ---
-@app.route("/")
+@app.route("/", methods=["GET", "HEAD"])
 def feed():
     q = request.args.get("location", "").strip().lower()
     cat = request.args.get("category", "").strip()
@@ -536,9 +658,12 @@ def toggle_like(post_id):
         exists = conn.execute("SELECT 1 FROM post_likes WHERE user_id = ? AND post_id = ?", (uid, post_id)).fetchone()
         if exists:
             conn.execute("DELETE FROM post_likes WHERE user_id = ? AND post_id = ?", (uid, post_id))
+            action = "unlike_post"
         else:
             conn.execute("INSERT INTO post_likes (user_id, post_id) VALUES (?, ?)", (uid, post_id))
+            action = "like_post"
         conn.commit()
+    log_engagement_event(action, f"post:{post_id}", "/")
     if request.headers.get("HX-Request"):
         return render_single_card(post_id)
     return redirect(request.referrer or url_for("feed"))
@@ -552,9 +677,12 @@ def toggle_save(post_id):
         exists = conn.execute("SELECT 1 FROM saved_plates WHERE user_id = ? AND post_id = ?", (uid, post_id)).fetchone()
         if exists:
             conn.execute("DELETE FROM saved_plates WHERE user_id = ? AND post_id = ?", (uid, post_id))
+            action = "unsave_plate"
         else:
             conn.execute("INSERT INTO saved_plates (user_id, post_id) VALUES (?, ?)", (uid, post_id))
+            action = "save_want_to_try"
         conn.commit()
+    log_engagement_event(action, f"post:{post_id}", "/")
     if request.headers.get("HX-Request"):
         return render_single_card(post_id)
     return redirect(request.referrer or url_for("feed"))
@@ -571,6 +699,7 @@ def add_comment(post_id):
                 (post_id, session.get("username", "You"), body, datetime.now().strftime("%b %d, %I:%M %p"))
             )
             conn.commit()
+        log_engagement_event("comment_post", f"post:{post_id}", "/")
     if request.headers.get("HX-Request"):
         return render_single_card(post_id)
     return redirect(request.referrer or url_for("feed"))
@@ -603,6 +732,7 @@ def update_try_note(post_id):
             (note, current_user_id(), post_id)
         )
         conn.commit()
+    log_engagement_event("update_try_note", f"post:{post_id}", "/my-plates")
     return redirect(url_for("my_plates", tab="saved"))
 
 
@@ -615,15 +745,18 @@ def delete_post(post_id):
         conn.execute("DELETE FROM saved_plates WHERE post_id = ?", (post_id,))
         conn.execute("DELETE FROM public_feed WHERE id = ? AND user_id = ?", (post_id, current_user_id()))
         conn.commit()
+    log_engagement_event("delete_post", f"post:{post_id}", "/my-plates")
     return redirect(url_for("my_plates", tab="posted"))
 
 
 @app.route("/feed/log/<int:post_id>", methods=["POST"])
 @login_required
 def log_from_feed(post_id):
+    dish_label = f"post:{post_id}"
     with get_db() as conn:
         post = conn.execute("SELECT * FROM public_feed WHERE id = ?", (post_id,)).fetchone()
         if post:
+            dish_label = post["dish"]
             conn.execute("""
                 INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -633,6 +766,7 @@ def log_from_feed(post_id):
                 datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p")
             ))
             conn.commit()
+    log_engagement_event("log_from_feed", dish_label, "/")
     return redirect(url_for("tracker"))
 
 
@@ -687,6 +821,7 @@ def lookup_barcode():
                 "unit_cal": cal, "unit_protein": pro, "unit_carbs": carbs, "unit_fat": fat, "checked": True
             }],
         }
+        log_engagement_event("barcode_lookup", name, "/log")
         return render_checklist(session["current_meal"])
     except Exception as e:
         return f"<p class='text-xs text-red-500'>Barcode lookup failed: {e}</p>"
@@ -697,19 +832,22 @@ def lookup_barcode():
 def quick_log(meal_id):
     scale = float(request.form.get("scale", 1.0))
     label = " (Leftovers)" if scale < 1.0 else ""
+    logged_name = f"meal:{meal_id}"
     with get_db() as conn:
         m = conn.execute("SELECT * FROM daily_log WHERE id = ? AND user_id = ?", (meal_id, current_user_id())).fetchone()
         if m:
+            logged_name = f"{m['name']}{label}"
             conn.execute("""
                 INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time, is_favorite)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                current_user_id(), f"{m['name']}{label}", m["restaurant"], default_meal_slot(),
+                current_user_id(), logged_name, m["restaurant"], default_meal_slot(),
                 int(round(m["calories"] * scale)), int(round(m["protein"] * scale)),
                 int(round(m["carbs"] * scale)), int(round(m["fat"] * scale)),
                 datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p"), m["is_favorite"]
             ))
             conn.commit()
+    log_engagement_event("quick_log_leftovers" if scale < 1.0 else "quick_log", logged_name, "/log")
     return redirect(url_for("tracker"))
 
 
@@ -858,6 +996,7 @@ def select_meal():
         "meal_slot": default_meal_slot(), "multiplier": 1.0,
         "lat": None, "lng": None, "ingredients": ingredients,
     }
+    log_engagement_event("select_home_meal", meal_name, "/log")
     return render_checklist(session["current_meal"])
 
 
@@ -912,7 +1051,7 @@ def analyze_photo():
         return f"<p class='text-sm text-red-500'>AI analysis failed: {e}</p>"
 
     quick_pillow_polish(filepath)
-    photo_url = url_for("uploaded_media", filename=f"filename")
+    photo_url = url_for("uploaded_media", filename=filename)
 
     session["current_meal"] = {
         "name": dish_name,
@@ -929,6 +1068,7 @@ def analyze_photo():
         "lng": restaurant_info.get("lng") if restaurant_info else (float(lng) if lng else None),
         "ingredients": ingredients,
     }
+    log_engagement_event("analyze_photo", dish_name, "/log")
     return render_checklist(session["current_meal"])
 
 
@@ -942,6 +1082,7 @@ def enhance_current_photo():
             base_url = meal["photo_url"].split("?")[0]
             meal["photo_url"] = f"{base_url}?v={uuid.uuid4().hex[:6]}"
             session["current_meal"] = meal
+            log_engagement_event("enhance_photo_ai", meal.get("name", ""), "/log")
     return render_checklist(meal)
 
 
@@ -1037,6 +1178,7 @@ def save_meal():
     dish_name = request.form.get("dish_name", "").strip() or meal["name"]
     restaurant = request.form.get("restaurant", "").strip() or meal.get("restaurant", "At Home")
     meal_slot = request.form.get("meal_slot") or default_meal_slot()
+    shared_public = request.form.get("share_public") == "on" and bool(meal.get("photo_url"))
 
     with get_db() as conn:
         if request.form.get("save_recipe") == "on":
@@ -1055,7 +1197,7 @@ def save_meal():
             datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p")
         ))
 
-        if request.form.get("share_public") == "on" and meal.get("photo_url"):
+        if shared_public:
             location = request.form.get("location", "").strip() or meal.get("location") or "Nearby"
             q_str = requests.utils.quote(f"{restaurant} {location}")
             website = request.form.get("website", "").strip() or meal.get("website") or f"https://www.google.com/maps/search/?api=1&query={q_str}"
@@ -1073,6 +1215,7 @@ def save_meal():
             ))
         conn.commit()
 
+    log_engagement_event("share_public_plate" if shared_public else "save_meal", dish_name, "/log")
     return redirect(url_for("tracker"))
 
 
@@ -1217,6 +1360,7 @@ def update_goal():
             current_user_id()
         ))
         conn.commit()
+    log_engagement_event("update_goals", "", "/tracker")
     return redirect(request.referrer or url_for("tracker"))
 
 
@@ -1224,12 +1368,13 @@ def update_goal():
 @login_required
 def tracker_quick_add():
     date_str = request.form.get("log_date") or datetime.now().strftime("%Y-%m-%d")
+    item_name = request.form.get("name", "Quick Entry").strip()
     with get_db() as conn:
         conn.execute("""
             INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
             VALUES (?, ?, 'Quick Add', ?, ?, ?, ?, ?, ?, ?)
         """, (
-            current_user_id(), request.form.get("name", "Quick Entry").strip(),
+            current_user_id(), item_name,
             request.form.get("meal_slot") or default_meal_slot(),
             max(0, int(request.form.get("calories") or 0)),
             max(0, int(request.form.get("protein") or 0)),
@@ -1238,6 +1383,7 @@ def tracker_quick_add():
             date_str, datetime.now().strftime("%I:%M %p")
         ))
         conn.commit()
+    log_engagement_event("quick_add", item_name, "/tracker")
     return redirect(url_for("tracker", date=date_str))
 
 
@@ -1255,6 +1401,7 @@ def update_water():
             ON CONFLICT(user_id, log_date) DO UPDATE SET water_glasses = excluded.water_glasses
         """, (uid, date_str, new_val))
         conn.commit()
+    log_engagement_event("update_water", f"{new_val} glasses", "/tracker")
     return redirect(request.referrer or url_for("tracker", date=date_str))
 
 
@@ -1266,12 +1413,14 @@ def update_weight():
     raw = request.form.get("weight", "").strip()
     if raw:
         try:
+            w = round(float(raw), 1)
             with get_db() as conn:
                 conn.execute("""
                     INSERT INTO daily_metrics (user_id, log_date, weight) VALUES (?, ?, ?)
                     ON CONFLICT(user_id, log_date) DO UPDATE SET weight = excluded.weight
-                """, (uid, date_str, round(float(raw), 1)))
+                """, (uid, date_str, w))
                 conn.commit()
+            log_engagement_event("update_weight", f"{w}", "/tracker")
         except ValueError:
             pass
     return redirect(request.referrer or url_for("tracker", date=date_str))
@@ -1311,9 +1460,118 @@ def delete_logged_meal(meal_id):
         conn.commit()
     return redirect(request.referrer or url_for("tracker"))
 
-@app.route("/media/<filename>")
-def uploaded_media(filename):
-    return send_from_directory(UPLOAD_FOLDER, filename)
+
+# --- ANALYTICS BEACON & ADMIN DASHBOARD ---
+@app.route("/analytics/ping", methods=["POST"])
+def analytics_ping():
+    data = request.get_json(silent=True)
+    if not data and request.form:
+        try:
+            data = json.loads(next(iter(request.form.keys())))
+        except Exception:
+            data = {}
+    data = data or {}
+
+    view_id = data.get("view_id") or session.get("last_view_id")
+    duration_sec = max(0, min(int(data.get("duration_sec") or 0), 7200))
+    events = data.get("events") or []
+
+    visitor_id = get_or_create_visitor_ids()
+    view_session_id = data.get("session_id") or session.get("analytics_session_id") or uuid.uuid4().hex
+    uid = current_user_id()
+    uname = session.get("username") or "guest"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    try:
+        with get_db() as conn:
+            if view_id and duration_sec > 0:
+                conn.execute("""
+                    UPDATE page_views
+                    SET duration_sec = CASE WHEN ? > duration_sec THEN ? ELSE duration_sec END
+                    WHERE id = ? AND visitor_id = ?
+                """, (duration_sec, duration_sec, int(view_id), visitor_id))
+
+            for ev in events[:25]:
+                if isinstance(ev, dict) and ev.get("name"):
+                    conn.execute("""
+                        INSERT INTO engagement_events (session_id, visitor_id, user_id, username, event_name, target_label, path, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        view_session_id, visitor_id, uid, uname,
+                        str(ev.get("name"))[:80],
+                        str(ev.get("label") or "")[:160],
+                        str(ev.get("path") or request.path or "/")[:200],
+                        now_str
+                    ))
+            conn.commit()
+    except Exception as e:
+        print(f"Analytics ping error: {e}")
+
+    return ("", 204)
+
+
+@app.route("/admin-tracker")
+@login_required
+def admin_tracker():
+    if not is_admin_user():
+        return render_template("admin_tracker.html", authorized=False)
+
+    with get_db() as conn:
+        total_views = conn.execute("SELECT COUNT(*) FROM page_views").fetchone()[0]
+        unique_visitors = conn.execute("SELECT COUNT(DISTINCT visitor_id) FROM page_views").fetchone()[0]
+        avg_duration = int(round(
+            conn.execute("SELECT COALESCE(AVG(duration_sec), 0) FROM page_views WHERE duration_sec > 0").fetchone()[0]
+        ))
+        total_events = conn.execute("SELECT COUNT(*) FROM engagement_events").fetchone()[0]
+
+        top_pages = conn.execute("""
+            SELECT path,
+                   COUNT(*) AS views,
+                   COUNT(DISTINCT visitor_id) AS visitors,
+                   CAST(ROUND(COALESCE(AVG(NULLIF(duration_sec, 0)), 0)) AS INTEGER) AS avg_sec
+            FROM page_views
+            GROUP BY path
+            ORDER BY views DESC
+            LIMIT 15
+        """).fetchall()
+
+        top_engagements = conn.execute("""
+            SELECT event_name,
+                   target_label,
+                   COUNT(*) AS count
+            FROM engagement_events
+            GROUP BY event_name, target_label
+            ORDER BY count DESC
+            LIMIT 20
+        """).fetchall()
+
+        recent_views = conn.execute("""
+            SELECT id, username, path, duration_sec, referrer, created_at
+            FROM page_views
+            ORDER BY id DESC
+            LIMIT 25
+        """).fetchall()
+
+        recent_events = conn.execute("""
+            SELECT id, username, event_name, target_label, path, created_at
+            FROM engagement_events
+            ORDER BY id DESC
+            LIMIT 25
+        """).fetchall()
+
+    return render_template(
+        "admin_tracker.html",
+        authorized=True,
+        total_views=total_views,
+        unique_visitors=unique_visitors,
+        avg_duration=avg_duration,
+        total_events=total_events,
+        top_pages=[dict(r) for r in top_pages],
+        top_engagements=[dict(r) for r in top_engagements],
+        recent_views=[dict(r) for r in recent_views],
+        recent_events=[dict(r) for r in recent_events],
+    )
+
 
 if __name__ == "__main__":
     app.run(debug=True)

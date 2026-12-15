@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block content %}
+{% if not authorized %}
+<div class="max-w-md mx-auto mt-12 bg-white rounded-3xl border border-stone-200 p-6 text-center shadow-xs">
+  <p class="text-2xl mb-2">🔒</p>
+  <h1 class="text-xl font-black text-gray-900">Admin Access Only</h1>
+  <p class="text-xs text-gray-500 mt-1">Sign in with an admin account listed in <code class="bg-stone-100 px-1.5 py-0.5 rounded">ADMIN_USERS</code> (default: <code class="bg-stone-100 px-1.5 py-0.5 rounded">demo</code>) to view <code class="bg-stone-100 px-1.5 py-0.5 rounded">/admin-tracker</code>.</p>
+</div>
+{% else %}
+<div class="space-y-6">
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+    <div>
+      <h1 class="text-2xl font-black text-gray-900">Site Activity & Engagement</h1>
+      <p class="text-xs text-gray-500">Live visits, time spent on pages, and user engagement from SQLite.</p>
+    </div>
+    <a href="{{ url_for('admin_tracker') }}" class="self-start px-4 py-2 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black">
+      ↻ Refresh
+    </a>
+  </div>
+
+  <!-- Summary Cards -->
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Total Page Visits</p>
+      <p class="text-2xl font-black text-gray-900 mt-1">{{ total_views }}</p>
+    </div>
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Unique Visitors</p>
+      <p class="text-2xl font-black text-orange-600 mt-1">{{ unique_visitors }}</p>
+    </div>
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Avg Time on Page</p>
+      <p class="text-2xl font-black text-gray-900 mt-1">{{ avg_duration }}s</p>
+    </div>
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Engagement Actions</p>
+      <p class="text-2xl font-black text-emerald-600 mt-1">{{ total_events }}</p>
+    </div>
+  </div>
+
+  <!-- Pages + Top Engagement -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <div class="lg:col-span-7 bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <h2 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-3">Visits & Avg Duration by Page</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead>
+            <tr class="border-b border-stone-100 text-gray-400">
+              <th class="py-2 pr-3">Page</th>
+              <th class="py-2 px-2">Visits</th>
+              <th class="py-2 px-2">Visitors</th>
+              <th class="py-2 pl-2 text-right">Avg Time</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-100">
+            {% for p in top_pages %}
+            <tr>
+              <td class="py-2 pr-3 font-bold text-gray-900">{{ p.path }}</td>
+              <td class="py-2 px-2 font-semibold">{{ p.views }}</td>
+              <td class="py-2 px-2 text-gray-600">{{ p.visitors }}</td>
+              <td class="py-2 pl-2 text-right font-bold text-orange-600">{{ p.avg_sec }}s</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4" class="py-6 text-center text-gray-400">No page views recorded yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="lg:col-span-5 bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <h2 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-3">What Users Engaged With</h2>
+      <div class="space-y-2">
+        {% for ev in top_engagements %}
+        <div class="flex items-center justify-between gap-2 bg-stone-50 rounded-xl px-3 py-2 text-xs">
+          <div class="min-w-0">
+            <span class="font-bold text-gray-900">{{ ev.event_name }}</span>
+            {% if ev.target_label %}
+              <span class="text-gray-500 truncate block">{{ ev.target_label }}</span>
+            {% endif %}
+          </div>
+          <span class="font-black text-orange-700 bg-orange-50 px-2.5 py-1 rounded-lg shrink-0">{{ ev.count }}</span>
+        </div>
+        {% else %}
+        <p class="py-6 text-center text-xs text-gray-400">No engagement events recorded yet.</p>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Recent Visits & Recent Events -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <div class="lg:col-span-7 bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <h2 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-3">Recent Visits</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead>
+            <tr class="border-b border-stone-100 text-gray-400">
+              <th class="py-2 pr-2">User</th>
+              <th class="py-2 px-2">Path</th>
+              <th class="py-2 px-2">Duration</th>
+              <th class="py-2 pl-2 text-right">When</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-100">
+            {% for v in recent_views %}
+            <tr>
+              <td class="py-2 pr-2 font-semibold text-gray-700">{{ v.username }}</td>
+              <td class="py-2 px-2 font-bold text-gray-900">{{ v.path }}</td>
+              <td class="py-2 px-2 text-orange-600 font-bold">{{ v.duration_sec }}s</td>
+              <td class="py-2 pl-2 text-right text-gray-400">{{ v.created_at }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="lg:col-span-5 bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <h2 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-3">Recent Interactions</h2>
+      <div class="space-y-1.5 text-xs">
+        {% for e in recent_events %}
+        <div class="flex items-center justify-between gap-2 py-1.5 border-b border-stone-100 last:border-0">
+          <div class="min-w-0">
+            <span class="font-bold text-gray-800">{{ e.username }}</span>
+            <span class="text-orange-600 font-semibold mx-1">{{ e.event_name }}</span>
+            <span class="text-gray-500 truncate">{{ e.target_label or e.path }}</span>
+          </div>
+          <span class="text-[11px] text-gray-400 shrink-0">{{ e.created_at[11:16] }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

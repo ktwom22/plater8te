@@ -23,6 +23,9 @@
           <a href="{{ url_for('feed') }}" class="hover:text-orange-600 transition">📍 Local Feed</a>
           <a href="{{ url_for('my_plates') }}" class="hover:text-orange-600 transition">🔖 My Plates</a>
           <a href="{{ url_for('tracker') }}" class="hover:text-orange-600 transition">📊 My Log</a>
+          {% if is_admin %}
+            <a href="{{ url_for('admin_tracker') }}" class="hover:text-orange-600 transition">📈 Admin</a>
+          {% endif %}
           <a href="{{ url_for('log_page') }}" class="bg-orange-600 text-white px-4 py-2 rounded-full hover:bg-orange-700 shadow-sm transition">
             ➕ Log Meal
           </a>
@@ -67,5 +70,81 @@
       </a>
     </nav>
   </div>
+
+  <script>
+    (function () {
+      const viewId = {{ session.get('last_view_id') or 'null' }};
+      const sessionId = {{ (session.get('analytics_session_id') or '') | tojson }};
+      let activeMs = 0;
+      let lastTick = performance.now();
+      let queuedEvents = [];
+
+      function updateActiveTime() {
+        const now = performance.now();
+        if (document.visibilityState === 'visible') {
+          activeMs += now - lastTick;
+        }
+        lastTick = now;
+      }
+
+      window.trackPlateEvent = function (name, label) {
+        updateActiveTime();
+        queuedEvents.push({
+          name: name,
+          label: label || '',
+          path: window.location.pathname
+        });
+        if (queuedEvents.length >= 5) {
+          flushAnalytics();
+        }
+      };
+
+      document.addEventListener('click', function (e) {
+        const el = e.target.closest('[data-track]');
+        if (!el) return;
+        window.trackPlateEvent(
+          el.getAttribute('data-track'),
+          el.getAttribute('data-track-label') || el.innerText.trim().slice(0, 80)
+        );
+      });
+
+      function flushAnalytics() {
+        updateActiveTime();
+        const durationSec = Math.round(activeMs / 1000);
+        const eventsToSend = queuedEvents.splice(0, queuedEvents.length);
+        if (durationSec <= 0 && eventsToSend.length === 0) return;
+
+        const payload = JSON.stringify({
+          view_id: viewId,
+          session_id: sessionId,
+          duration_sec: durationSec,
+          events: eventsToSend
+        });
+
+        if (navigator.sendBeacon) {
+          const blob = new Blob([payload], { type: 'application/json' });
+          navigator.sendBeacon('/analytics/ping', blob);
+        } else {
+          fetch('/analytics/ping', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true
+          }).catch(() => {});
+        }
+      }
+
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') {
+          flushAnalytics();
+        } else {
+          lastTick = performance.now();
+        }
+      });
+
+      window.addEventListener('pagehide', flushAnalytics);
+      setInterval(flushAnalytics, 15000);
+    })();
+  </script>
 </body>
 </html>
