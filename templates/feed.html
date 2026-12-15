@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block content %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- Discovery Hero -->
+<div class="bg-gradient-to-r from-orange-600 to-amber-500 rounded-3xl p-6 md:p-8 text-white shadow-md mb-6">
+  <div class="max-w-3xl">
+    <h1 class="text-2xl md:text-3xl font-black tracking-tight">Discover real plates nearby</h1>
+    <p class="text-sm text-orange-100 mt-1 mb-5">Filter by your remaining calories, explore the map, or save plates for later.</p>
+
+    <form method="GET" action="{{ url_for('feed') }}" class="flex flex-wrap gap-2">
+      <input type="text" name="location" value="{{ query }}" placeholder="Search city, restaurant, or dish..."
+        class="flex-1 min-w-[200px] px-4 py-3 rounded-xl bg-white text-gray-900 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-gray-900" />
+      <button type="submit" class="px-5 py-3 bg-gray-900 text-white text-sm font-bold rounded-xl hover:bg-black transition">Search</button>
+      <button type="button" onclick="sortNearMe()"
+        class="px-4 py-3 bg-white/20 hover:bg-white/30 backdrop-blur text-white text-sm font-bold rounded-xl transition">
+        📍 {{ 'Sorted Near Me' if near_me else 'Near Me' }}
+      </button>
+    </form>
+  </div>
+</div>
+
+<!-- Filter Bar: Categories + Fits My Macros + Grid/Map Toggle -->
+<div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+  <div class="flex flex-wrap gap-2">
+    {% for cat in ['All', 'Burgers', 'Wings', 'Ramen', 'Breakfast', 'Tacos', 'Salad'] %}
+    {% set is_active = (active_category == cat) or (cat == 'All' and not active_category) %}
+    <a href="{{ url_for('feed', category='' if cat == 'All' else cat, location=query, fits_macros='1' if fits_macros else '') }}"
+       class="px-3.5 py-1.5 rounded-full text-xs font-bold transition {{ 'bg-gray-900 text-white shadow-sm' if is_active else 'bg-white text-gray-600 border border-stone-200 hover:border-orange-400' }}">
+      {{ cat }}
+    </a>
+    {% endfor %}
+  </div>
+
+  <div class="flex items-center gap-2">
+    {% if current_user %}
+    <a href="{{ url_for('feed', category=active_category, location=query, fits_macros='' if fits_macros else '1') }}"
+       class="px-3.5 py-1.5 rounded-full text-xs font-bold transition border {{ 'bg-emerald-600 text-white border-emerald-600' if fits_macros else 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50' }}">
+      🎯 Fits My Macros (≤{{ remaining_calories }} kcal)
+    </a>
+    {% endif %}
+
+    <button type="button" onclick="toggleMapView()" id="btn-map-toggle"
+      class="px-3.5 py-1.5 rounded-full text-xs font-bold bg-white border border-stone-200 hover:border-gray-900 text-gray-800 transition">
+      🗺️ Map View
+    </button>
+  </div>
+</div>
+
+<!-- Interactive Leaflet Map (Hidden by default) -->
+<div id="map-container" class="hidden mb-6 rounded-3xl overflow-hidden border border-stone-200 shadow-sm bg-white">
+  <div id="plate-map" class="w-full h-[460px] z-10"></div>
+</div>
+
+<!-- Plate Grid -->
+<div id="grid-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+  {% for post in posts %}
+    {% include "partials/post_card.html" %}
+  {% else %}
+  <div class="col-span-full text-center bg-white rounded-2xl border border-dashed border-stone-300 py-12">
+    <p class="text-sm font-semibold text-gray-500">No plates match that filter yet.</p>
+    <a href="{{ url_for('feed') }}" class="inline-block mt-3 text-xs font-bold text-orange-600 hover:underline">Clear filters</a>
+  </div>
+  {% endfor %}
+</div>
+
+<script>
+const mapPosts = {{ posts | tojson }};
+let mapInstance = null;
+
+function toggleMapView() {
+  const mapBox = document.getElementById('map-container');
+  const gridBox = document.getElementById('grid-container');
+  const btn = document.getElementById('btn-map-toggle');
+  const showingMap = mapBox.classList.toggle('hidden') === false;
+  gridBox.classList.toggle('hidden', showingMap);
+  btn.textContent = showingMap ? '⊞ Grid View' : '🗺️ Map View';
+
+  if (showingMap && !mapInstance) {
+    const withCoords = mapPosts.filter(p => p.lat && p.lng);
+    const center = withCoords.length ? [withCoords[0].lat, withCoords[0].lng] : [42.8, -70.9];
+    mapInstance = L.map('plate-map').setView(center, 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(mapInstance);
+
+    withCoords.forEach(p => {
+      L.marker([p.lat, p.lng]).addTo(mapInstance).bindPopup(`
+        <div style="width:180px;font-family:sans-serif">
+          <img src="${p.photo_url}" style="width:100%;height:100px;object-fit:cover;border-radius:8px;margin-bottom:6px" />
+          <strong style="font-size:13px">${p.dish}</strong><br/>
+          <span style="font-size:11px;color:#666">${p.restaurant} • ~${p.calories} kcal</span><br/>
+          <a href="${p.directions_url}" target="_blank" style="font-size:11px;color:#ea580c;font-weight:bold">Directions ↗</a>
+        </div>
+      `);
+    });
+  }
+}
+
+function sortNearMe() {
+  if (!navigator.geolocation) return alert("Geolocation not supported.");
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const url = new URL(window.location.href);
+      url.searchParams.set("lat", pos.coords.latitude);
+      url.searchParams.set("lng", pos.coords.longitude);
+      window.location.href = url.toString();
+    },
+    () => alert("Could not get your location.")
+  );
+}
+</script>
+{% endblock %}

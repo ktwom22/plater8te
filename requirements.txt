@@ -1,0 +1,7 @@
+Flask
+Werkzeug
+python-dotenv
+openai
+Pillow
+requests
+gunicorn

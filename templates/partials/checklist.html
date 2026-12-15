@@ -1,0 +1,154 @@
+<div class="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm space-y-4">
+  {% if meal.photo_url %}
+  <div class="relative aspect-[4/3] overflow-hidden rounded-xl shadow-sm bg-gray-100">
+    <img src="{{ meal.photo_url }}" class="w-full h-full object-cover" alt="Plate photo" />
+    {% if not meal.ai_enhanced %}
+    <button type="button"
+      hx-post="{{ url_for('enhance_current_photo') }}"
+      hx-target="#checklist-container"
+      hx-indicator="#enhance-spinner"
+      class="absolute bottom-3 right-3 bg-black/80 hover:bg-orange-600 text-white text-xs font-bold px-3 py-1.5 rounded-full backdrop-blur transition">
+      ✨ Enhance with AI
+    </button>
+    {% else %}
+    <span class="absolute bottom-3 right-3 bg-emerald-600 text-white text-xs font-bold px-3 py-1.5 rounded-full">
+      ✨ AI Enhanced
+    </span>
+    {% endif %}
+  </div>
+  <div id="enhance-spinner" class="htmx-indicator text-center text-xs font-semibold text-orange-600">
+    ✨ Applying studio food lighting...
+  </div>
+  {% endif %}
+
+  <!-- Portion Multiplier Pills -->
+  <div class="flex items-center justify-between gap-2 bg-stone-50 p-2 rounded-xl border border-stone-200">
+    <span class="text-xs font-bold text-gray-600 pl-1">Portion eaten:</span>
+    <div class="flex gap-1">
+      {% for mult, label in [(0.5, '½x'), (1.0, '1x'), (1.5, '1.5x'), (2.0, '2x')] %}
+      <button type="button"
+        hx-post="{{ url_for('set_multiplier') }}"
+        hx-vals='{"multiplier": {{ mult }}}'
+        hx-target="#checklist-container"
+        class="px-2.5 py-1 rounded-lg text-xs font-bold transition {{ 'bg-orange-600 text-white' if meal.multiplier == mult else 'bg-white text-gray-600 border border-stone-200 hover:border-orange-400' }}">
+        {{ label }}
+      </button>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- Live Checkboxes + Quantity Steppers -->
+  <div class="space-y-2">
+    {% for item in meal.ingredients %}
+    <div class="flex items-center justify-between gap-2 bg-stone-50 px-3 py-2 rounded-xl border border-stone-200/70">
+      <label class="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+        <input
+          type="checkbox"
+          {% if item.checked %}checked{% endif %}
+          hx-post="{{ url_for('toggle_ingredient', idx=loop.index0) }}"
+          hx-target="#checklist-container"
+          class="w-4 h-4 accent-orange-600 rounded shrink-0"
+        />
+        <span class="text-sm truncate {% if not item.checked %}line-through text-gray-400{% endif %}">
+          {{ item.name }}
+        </span>
+      </label>
+
+      <!-- - / + Count Stepper -->
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button"
+          hx-post="{{ url_for('step_ingredient', idx=loop.index0, delta=-1) }}"
+          hx-target="#checklist-container"
+          class="w-6 h-6 rounded-md bg-white border border-stone-300 text-xs font-bold hover:bg-stone-100">−</button>
+        <span class="w-5 text-center text-xs font-extrabold">{{ item.qty }}</span>
+        <button type="button"
+          hx-post="{{ url_for('step_ingredient', idx=loop.index0, delta=1) }}"
+          hx-target="#checklist-container"
+          class="w-6 h-6 rounded-md bg-white border border-stone-300 text-xs font-bold hover:bg-stone-100">+</button>
+        <span class="w-14 text-right text-xs font-semibold text-gray-500">{{ item.unit_cal * item.qty }} cal</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <!-- AI Fallback Single-Ingredient Adder -->
+  <div>
+    <input
+      type="text"
+      name="ing_q"
+      autocomplete="off"
+      placeholder="+ Add missing item (e.g., 2 tbsp ranch, side of fries)..."
+      hx-get="{{ url_for('search_ingredients') }}"
+      hx-trigger="keyup changed delay:450ms"
+      hx-target="#ing-suggestions"
+      class="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
+    />
+    <div id="ing-suggestions"></div>
+  </div>
+
+  <!-- Live 4-Macro Totals -->
+  <div class="grid grid-cols-4 gap-2 pt-2 border-t border-stone-200 text-center">
+    <div class="bg-orange-50 p-2 rounded-xl">
+      <span class="block text-[11px] text-orange-700 font-semibold">Calories</span>
+      <span class="text-base font-black text-orange-600">{{ total_cal }}</span>
+    </div>
+    <div class="bg-stone-50 p-2 rounded-xl">
+      <span class="block text-[11px] text-gray-500 font-semibold">Protein</span>
+      <span class="text-base font-extrabold text-gray-800">{{ total_pro }}g</span>
+    </div>
+    <div class="bg-stone-50 p-2 rounded-xl">
+      <span class="block text-[11px] text-gray-500 font-semibold">Carbs</span>
+      <span class="text-base font-extrabold text-gray-800">{{ total_carbs }}g</span>
+    </div>
+    <div class="bg-stone-50 p-2 rounded-xl">
+      <span class="block text-[11px] text-gray-500 font-semibold">Fat</span>
+      <span class="text-base font-extrabold text-gray-800">{{ total_fat }}g</span>
+    </div>
+  </div>
+
+  <!-- Save Private Log + Editable Dish/Restaurant + Optional Public Feed Post -->
+  <form method="POST" action="{{ url_for('save_meal') }}" class="space-y-3 pt-1">
+    <input type="hidden" name="website" value="{{ meal.website or '' }}" />
+    <input type="hidden" name="category" value="{{ meal.category }}" />
+
+    <div class="grid grid-cols-2 gap-2">
+      <div>
+        <label class="block text-[11px] font-semibold text-gray-500 mb-0.5">Dish Name</label>
+        <input type="text" name="dish_name" value="{{ meal.name }}" class="w-full px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs font-semibold" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-semibold text-gray-500 mb-0.5">Meal Slot</label>
+        <select name="meal_slot" class="w-full px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs font-semibold bg-white">
+          {% for slot in ['Breakfast', 'Lunch', 'Dinner', 'Snack'] %}
+          <option value="{{ slot }}" {% if meal.meal_slot == slot %}selected{% endif %}>{{ slot }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    {% if meal.photo_url %}
+    <div class="bg-stone-50 p-3 rounded-xl border border-stone-200 space-y-2">
+      <label class="flex items-center gap-2 text-xs font-semibold text-gray-700">
+        <input type="checkbox" name="share_public" checked class="accent-orange-600" />
+        Share enhanced plate to Local Feed
+      </label>
+      <div class="grid grid-cols-3 gap-2">
+        <input type="text" name="restaurant" value="{{ meal.restaurant }}" placeholder="Restaurant" class="px-2.5 py-1.5 border rounded-lg text-xs bg-white" />
+        <input type="text" name="location" value="{{ meal.location or '' }}" placeholder="City, State" class="px-2.5 py-1.5 border rounded-lg text-xs bg-white" />
+        <input type="number" step="0.1" min="1" max="10" name="rating" value="9.0" placeholder="Rating" class="px-2.5 py-1.5 border rounded-lg text-xs bg-white" />
+      </div>
+    </div>
+    {% else %}
+    <input type="hidden" name="restaurant" value="{{ meal.restaurant }}" />
+    {% endif %}
+
+    <label class="flex items-center gap-2 text-xs font-semibold text-gray-600">
+      <input type="checkbox" name="save_recipe" class="accent-orange-600" />
+      Save as reusable recipe template
+    </label>
+
+    <button type="submit" class="w-full py-3 bg-gray-900 text-white font-bold text-sm rounded-xl hover:bg-black transition">
+      Save to Daily Log
+    </button>
+  </form>
+</div>

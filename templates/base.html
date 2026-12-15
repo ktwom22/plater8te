@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#ea580c" />
+  <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}" />
+  <title>PlateMap — Snap, Track, Discover</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js"></script>
+</head>
+<body class="bg-stone-100 text-gray-900 font-sans antialiased">
+  <div class="min-h-screen flex flex-col pb-24 md:pb-12">
+
+    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-stone-200 shadow-xs">
+      <div class="max-w-6xl mx-auto px-4 md:px-6 py-3 flex justify-between items-center gap-3">
+        <a href="{{ url_for('feed') }}" class="flex items-center gap-2 text-xl font-black tracking-tight text-orange-600">
+          <span>🍽️</span>
+          <span>PlateMap</span>
+        </a>
+
+        <div class="hidden md:flex items-center gap-5 text-sm font-semibold text-gray-600">
+          <a href="{{ url_for('feed') }}" class="hover:text-orange-600 transition">📍 Local Feed</a>
+          <a href="{{ url_for('my_plates') }}" class="hover:text-orange-600 transition">🔖 My Plates</a>
+          <a href="{{ url_for('tracker') }}" class="hover:text-orange-600 transition">📊 My Log</a>
+          <a href="{{ url_for('log_page') }}" class="bg-orange-600 text-white px-4 py-2 rounded-full hover:bg-orange-700 shadow-sm transition">
+            ➕ Log Meal
+          </a>
+        </div>
+
+        <div class="flex items-center gap-2">
+          {% if current_user %}
+            <a href="{{ url_for('tracker') }}"
+               class="flex items-center gap-1.5 text-xs font-bold bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 px-3 py-1.5 rounded-full transition">
+              <span>🔥</span>
+              <span>{{ daily_calories }} / {{ daily_goal }}</span>
+            </a>
+            <a href="{{ url_for('logout') }}" title="Sign out ({{ current_user }})"
+               class="text-xs font-bold text-gray-500 hover:text-gray-900 px-2 py-1">
+              {{ current_user }} ↪
+            </a>
+          {% else %}
+            <a href="{{ url_for('login') }}" class="text-xs font-bold bg-gray-900 text-white px-4 py-2 rounded-full hover:bg-black">
+              Sign In
+            </a>
+          {% endif %}
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-6xl mx-auto p-4 md:p-6">
+      {% block content %}{% endblock %}
+    </main>
+
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-stone-200 flex justify-around py-2.5 z-30 shadow-lg">
+      <a href="{{ url_for('feed') }}" class="flex flex-col items-center text-xs font-semibold text-gray-700 hover:text-orange-600">
+        <span class="text-xl">📍</span><span>Feed</span>
+      </a>
+      <a href="{{ url_for('my_plates') }}" class="flex flex-col items-center text-xs font-semibold text-gray-700 hover:text-orange-600">
+        <span class="text-xl">🔖</span><span>Plates</span>
+      </a>
+      <a href="{{ url_for('log_page') }}" class="flex flex-col items-center text-xs font-semibold text-orange-600">
+        <span class="text-xl">➕</span><span>Log</span>
+      </a>
+      <a href="{{ url_for('tracker') }}" class="flex flex-col items-center text-xs font-semibold text-gray-700 hover:text-orange-600">
+        <span class="text-xl">📊</span><span>My Log</span>
+      </a>
+    </nav>
+  </div>
+</body>
+</html>

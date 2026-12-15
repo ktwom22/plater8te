@@ -1,0 +1,97 @@
+<article id="post-card-{{ post.id }}" class="group bg-white rounded-2xl border border-stone-200 shadow-sm hover:shadow-md transition overflow-hidden flex flex-col">
+  <div class="relative aspect-[4/3] bg-stone-100 overflow-hidden">
+    <img src="{{ post.photo_url }}" alt="{{ post.dish }}"
+         class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+    <span class="absolute top-3 right-3 bg-black/80 backdrop-blur text-white text-xs font-extrabold px-2.5 py-1 rounded-full">
+      ★ {{ post.rating }}
+    </span>
+    <span class="absolute bottom-3 left-3 bg-white/95 text-gray-800 text-xs font-bold px-3 py-1 rounded-full shadow-xs">
+      {{ post.category }}
+    </span>
+    {% if post.distance_mi is defined and post.distance_mi is not none %}
+    <span class="absolute top-3 left-3 bg-orange-600 text-white text-xs font-bold px-2.5 py-1 rounded-full shadow-xs">
+      {{ post.distance_mi }} mi away
+    </span>
+    {% endif %}
+  </div>
+
+  <div class="p-4 flex-1 flex flex-col justify-between gap-3">
+    <div class="flex justify-between items-start gap-2">
+      <div>
+        <h2 class="font-extrabold text-base text-gray-900 leading-snug">{{ post.dish }}</h2>
+        <p class="text-xs text-gray-500 mt-0.5">📍 {{ post.restaurant }} • {{ post.location }}</p>
+      </div>
+      <span class="text-xs font-bold text-orange-700 bg-orange-50 border border-orange-100 px-2.5 py-1 rounded-lg shrink-0">
+        ~{{ post.calories }} kcal
+      </span>
+    </div>
+
+    <!-- HTMX Social Row (No Page Reload!) -->
+    <div class="flex items-center justify-between pt-2 border-t border-stone-100">
+      <div class="flex items-center gap-2">
+        <button type="button"
+          hx-post="{{ url_for('toggle_like', post_id=post.id) }}"
+          hx-target="#post-card-{{ post.id }}"
+          hx-swap="outerHTML"
+          class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition {{ 'bg-rose-50 text-rose-600' if post.is_liked else 'bg-stone-50 text-gray-600 hover:bg-stone-100' }}">
+          <span>{{ '❤️' if post.is_liked else '🤍' }}</span>
+          <span>{{ post.likes }}</span>
+        </button>
+
+        <button type="button"
+          hx-post="{{ url_for('toggle_save', post_id=post.id) }}"
+          hx-target="#post-card-{{ post.id }}"
+          hx-swap="outerHTML"
+          class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition {{ 'bg-amber-50 text-amber-700 border border-amber-200' if post.is_saved else 'bg-stone-50 text-gray-600 hover:bg-stone-100' }}">
+          <span>{{ '🔖 Saved' if post.is_saved else '🔖 Want to Try' }}</span>
+        </button>
+      </div>
+      <span class="text-xs text-gray-400 font-semibold">💬 {{ post.comments|length }}</span>
+    </div>
+
+    <!-- Website, Directions, + Log -->
+    <div class="grid grid-cols-3 gap-1.5 text-center">
+      <a href="{{ post.website }}" target="_blank" rel="noopener noreferrer"
+         class="py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-gray-800 text-xs font-bold transition">
+        Website ↗
+      </a>
+      <a href="{{ post.directions_url }}" target="_blank" rel="noopener noreferrer"
+         class="py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-gray-800 text-xs font-bold transition">
+        Directions
+      </a>
+      <form method="POST" action="{{ url_for('log_from_feed', post_id=post.id) }}">
+        <button type="submit"
+          class="w-full py-1.5 rounded-lg bg-orange-50 hover:bg-orange-600 text-orange-700 hover:text-white text-xs font-bold transition">
+          + Log
+        </button>
+      </form>
+    </div>
+
+    <!-- HTMX Comments -->
+    <details class="pt-2 border-t border-stone-100 text-xs">
+      <summary class="cursor-pointer font-semibold text-gray-500 hover:text-gray-800">
+        {{ 'Comments (' ~ post.comments|length ~ ')' if post.comments else 'Add a comment...' }}
+      </summary>
+      <div class="mt-2.5 space-y-2">
+        {% for c in post.comments %}
+        <div class="bg-stone-50 rounded-lg px-2.5 py-1.5">
+          <span class="font-bold text-gray-800">{{ c.author }}</span>
+          <span class="text-gray-600 ml-1">{{ c.body }}</span>
+          <span class="block text-[10px] text-gray-400 mt-0.5">{{ c.created_at }}</span>
+        </div>
+        {% endfor %}
+
+        <form hx-post="{{ url_for('add_comment', post_id=post.id) }}"
+              hx-target="#post-card-{{ post.id }}"
+              hx-swap="outerHTML"
+              class="flex gap-1.5 pt-1">
+          <input type="text" name="body" placeholder="Write a comment..." required
+            class="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500" />
+          <button type="submit" class="px-3 py-1.5 bg-gray-900 text-white font-bold rounded-lg hover:bg-black">
+            Post
+          </button>
+        </form>
+      </div>
+    </details>
+  </div>
+</article>

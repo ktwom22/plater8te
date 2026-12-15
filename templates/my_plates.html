@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="space-y-6">
+
+  <!-- Header & Tabs -->
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-black text-gray-900">My Plates</h1>
+      <p class="text-xs text-gray-500 mt-0.5">Your saved "Want to Try" list and plates you've posted to the feed.</p>
+    </div>
+
+    <div class="inline-flex bg-stone-200/70 p-1 rounded-xl self-start">
+      <a href="{{ url_for('my_plates', tab='saved') }}"
+         class="px-4 py-2 rounded-lg text-xs font-bold transition {{ 'bg-white text-gray-900 shadow-xs' if tab == 'saved' else 'text-gray-600 hover:text-gray-900' }}">
+        🔖 Want to Try ({{ saved_posts|length }})
+      </a>
+      <a href="{{ url_for('my_plates', tab='posted') }}"
+         class="px-4 py-2 rounded-lg text-xs font-bold transition {{ 'bg-white text-gray-900 shadow-xs' if tab == 'posted' else 'text-gray-600 hover:text-gray-900' }}">
+        📸 My Posted ({{ posted_posts|length }})
+      </a>
+    </div>
+  </div>
+
+  {% set active_list = saved_posts if tab == 'saved' else posted_posts %}
+
+  <!-- Plates Grid -->
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+    {% for post in active_list %}
+    <article class="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden flex flex-col">
+      <div class="relative aspect-[4/3] bg-stone-100">
+        <img src="{{ post.photo_url }}" alt="{{ post.dish }}" class="w-full h-full object-cover" />
+        <span class="absolute top-3 right-3 bg-black/80 text-white text-xs font-extrabold px-2.5 py-1 rounded-full">
+          ★ {{ post.rating }}
+        </span>
+        <span class="absolute bottom-3 left-3 bg-white/95 text-gray-800 text-xs font-bold px-3 py-1 rounded-full">
+          {{ post.category }}
+        </span>
+      </div>
+
+      <div class="p-4 flex-1 flex flex-col justify-between gap-3">
+        <div class="flex justify-between items-start gap-2">
+          <div>
+            <h2 class="font-extrabold text-base text-gray-900 leading-snug">{{ post.dish }}</h2>
+            <p class="text-xs text-gray-500 mt-0.5">📍 {{ post.restaurant }} • {{ post.location }}</p>
+          </div>
+          <span class="text-xs font-bold text-orange-700 bg-orange-50 px-2.5 py-1 rounded-lg shrink-0">
+            ~{{ post.calories }} kcal
+          </span>
+        </div>
+
+        {% if tab == 'saved' %}
+        <form method="POST" action="{{ url_for('update_try_note', post_id=post.id) }}" class="flex gap-1.5">
+          <input type="text" name="note" value="{{ post.try_note }}" placeholder="Add a private note (e.g. get sauce on side)..."
+            class="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs bg-stone-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500" />
+          <button type="submit" class="px-2.5 py-1.5 bg-gray-900 text-white text-xs font-bold rounded-lg hover:bg-black">
+            Save
+          </button>
+        </form>
+        {% endif %}
+
+        <div class="grid grid-cols-3 gap-1.5 text-center pt-2 border-t border-stone-100">
+          <a href="{{ post.website }}" target="_blank" rel="noopener noreferrer"
+             class="py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-gray-800 text-xs font-bold">
+            Website ↗
+          </a>
+          <a href="{{ post.directions_url }}" target="_blank" rel="noopener noreferrer"
+             class="py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-gray-800 text-xs font-bold">
+            Directions
+          </a>
+          <form method="POST" action="{{ url_for('log_from_feed', post_id=post.id) }}">
+            <button type="submit" class="w-full py-1.5 rounded-lg bg-orange-50 hover:bg-orange-600 text-orange-700 hover:text-white text-xs font-bold">
+              + Log
+            </button>
+          </form>
+        </div>
+
+        <div class="flex items-center justify-between pt-2 border-t border-stone-100 text-xs">
+          <span class="text-gray-400 font-semibold">❤️ {{ post.likes }} • 💬 {{ post.comments|length }}</span>
+
+          {% if tab == 'saved' %}
+          <form method="POST" action="{{ url_for('toggle_save', post_id=post.id) }}">
+            <button type="submit" class="text-amber-700 hover:text-red-600 font-bold">Remove Bookmark</button>
+          </form>
+          {% else %}
+          <form method="POST" action="{{ url_for('delete_post', post_id=post.id) }}">
+            <button type="submit" class="text-red-500 hover:text-red-700 font-bold">Delete Post</button>
+          </form>
+          {% endif %}
+        </div>
+      </div>
+    </article>
+    {% else %}
+    <div class="col-span-full text-center bg-white rounded-2xl border border-dashed border-stone-300 py-14 px-4">
+      {% if tab == 'saved' %}
+        <p class="text-2xl mb-2">🔖</p>
+        <p class="text-sm font-bold text-gray-700">Your "Want to Try" list is empty</p>
+        <p class="text-xs text-gray-400 mt-1 mb-4">Tap <strong>Want to Try</strong> on any plate in the Local Feed to save it for your next outing.</p>
+        <a href="{{ url_for('feed') }}" class="inline-block bg-gray-900 text-white text-xs font-bold px-5 py-2.5 rounded-xl hover:bg-black">
+          Browse Local Feed
+        </a>
+      {% else %}
+        <p class="text-2xl mb-2">📸</p>
+        <p class="text-sm font-bold text-gray-700">You haven't posted any plates yet</p>
+        <p class="text-xs text-gray-400 mt-1 mb-4">Snap a restaurant meal and keep "Share enhanced plate to Local Feed" checked.</p>
+        <a href="{{ url_for('log_page') }}" class="inline-block bg-orange-600 text-white text-xs font-bold px-5 py-2.5 rounded-xl hover:bg-orange-700">
+          Post Your First Plate
+        </a>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

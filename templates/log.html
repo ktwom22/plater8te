@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="max-w-lg mx-auto">
+  <h1 class="text-xl font-bold mb-3">Log a Meal</h1>
+
+  <!-- Mode Switcher -->
+  <div class="grid grid-cols-2 gap-2 bg-stone-200/70 p-1 rounded-xl mb-4">
+    <button type="button" onclick="showMode('home')" id="btn-home"
+      class="py-2 text-sm font-semibold rounded-lg bg-white shadow-sm text-gray-900">
+      🏠 At Home
+    </button>
+    <button type="button" onclick="showMode('restaurant')" id="btn-rest"
+      class="py-2 text-sm font-semibold rounded-lg text-gray-500">
+      🍽️ Restaurant
+    </button>
+  </div>
+
+  <!-- AT-HOME MODE -->
+  <div id="mode-home" class="mb-4 space-y-4">
+    <!-- AI Predictive Input -->
+    <div>
+      <label class="block text-xs font-semibold text-gray-500 mb-1">Start typing any meal (AI will predict)</label>
+      <input
+        id="home-meal-input"
+        type="text"
+        name="q"
+        autocomplete="off"
+        placeholder="e.g., peanut butter, chicken parm, oatmeal..."
+        hx-get="{{ url_for('search_meals') }}"
+        hx-trigger="keyup changed delay:500ms"
+        hx-target="#meal-suggestions"
+        class="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+      />
+      <div id="meal-suggestions" class="mt-2"></div>
+      <div id="home-spinner" class="htmx-indicator text-center text-xs font-semibold text-orange-600 py-2">
+        ⏳ Building ingredient checklist...
+      </div>
+    </div>
+
+    <!-- Packaged Food Barcode Lookup (Open Food Facts) -->
+    <form hx-post="{{ url_for('lookup_barcode') }}" hx-target="#checklist-container" class="flex gap-2">
+      <input type="text" name="barcode" placeholder="Or enter packaged barcode (e.g., 049000042566)..."
+        class="flex-1 px-3.5 py-2 rounded-xl border border-gray-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-orange-500" />
+      <button type="submit" class="px-3.5 py-2 bg-stone-800 hover:bg-black text-white text-xs font-bold rounded-xl">
+        Lookup
+      </button>
+    </form>
+
+    <!-- Pinned Favorites -->
+    {% if favorites %}
+    <div>
+      <p class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">⭐ Favorites</p>
+      <div class="space-y-2">
+        {% for fav in favorites %}
+        <div class="bg-white border border-stone-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-sm font-bold text-gray-900 truncate">{{ fav.name }}</p>
+            <p class="text-xs text-gray-400">{{ fav.calories }} kcal • {{ fav.protein }}g P</p>
+          </div>
+          <div class="flex gap-1.5 shrink-0">
+            <form method="POST" action="{{ url_for('quick_log', meal_id=fav.id) }}">
+              <input type="hidden" name="scale" value="0.5" />
+              <button class="px-2.5 py-1 text-xs font-bold bg-stone-100 hover:bg-stone-200 rounded-lg">½ Leftovers</button>
+            </form>
+            <form method="POST" action="{{ url_for('quick_log', meal_id=fav.id) }}">
+              <input type="hidden" name="scale" value="1.0" />
+              <button class="px-2.5 py-1 text-xs font-bold bg-orange-600 hover:bg-orange-700 text-white rounded-lg">+ Log</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- Recent Meals & 1-Tap Leftovers -->
+    {% if recents %}
+    <div>
+      <p class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">🕒 Recent Meals & Leftovers</p>
+      <div class="space-y-2">
+        {% for rec in recents %}
+        <div class="bg-white border border-stone-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-sm font-bold text-gray-900 truncate">{{ rec.name }}</p>
+            <p class="text-xs text-gray-400">{{ rec.calories }} kcal • {{ rec.restaurant }}</p>
+          </div>
+          <div class="flex gap-1.5 shrink-0">
+            <form method="POST" action="{{ url_for('quick_log', meal_id=rec.id) }}">
+              <input type="hidden" name="scale" value="0.5" />
+              <button class="px-2.5 py-1 text-xs font-bold bg-stone-100 hover:bg-stone-200 rounded-lg">½ Leftovers</button>
+            </form>
+            <form method="POST" action="{{ url_for('quick_log', meal_id=rec.id) }}">
+              <input type="hidden" name="scale" value="1.0" />
+              <button class="px-2.5 py-1 text-xs font-bold bg-gray-900 hover:bg-black text-white rounded-lg">+ Log</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- RESTAURANT MODE -->
+  <div id="mode-restaurant" class="hidden mb-4">
+    <form
+      hx-post="{{ url_for('analyze_photo') }}"
+      hx-target="#checklist-container"
+      hx-encoding="multipart/form-data"
+      hx-indicator="#ai-spinner"
+      hx-on::after-request="document.getElementById('drop-zone').classList.add('hidden')"
+      class="space-y-3">
+      <input type="hidden" name="lat" id="gps-lat" />
+      <input type="hidden" name="lng" id="gps-lng" />
+      <input type="hidden" name="manual_restaurant" id="manual-rest-name" />
+      <input type="hidden" name="manual_address" id="manual-rest-addr" />
+      <input type="hidden" name="manual_website" id="manual-rest-web" />
+      <input type="hidden" name="manual_lat" id="manual-rest-lat" />
+      <input type="hidden" name="manual_lng" id="manual-rest-lng" />
+
+      <p id="gps-status" class="text-xs text-gray-500">📍 Detecting restaurant location...</p>
+
+      <!-- Manual Restaurant Search / Override -->
+      <div>
+        <input
+          id="rest-search-input"
+          type="text"
+          name="rest_q"
+          autocomplete="off"
+          placeholder="Optional: Search or add restaurant manually..."
+          hx-get="{{ url_for('search_restaurants') }}"
+          hx-trigger="keyup changed delay:400ms"
+          hx-target="#rest-suggestions"
+          class="w-full px-3.5 py-2 rounded-xl border border-gray-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
+        />
+        <div id="rest-suggestions"></div>
+      </div>
+
+      <!-- Drag & Drop / Tap Zone -->
+      <div id="drop-zone"
+        class="relative border-2 border-dashed border-gray-300 bg-white rounded-2xl p-6 text-center cursor-pointer hover:border-orange-400 transition"
+        onclick="document.getElementById('photo-input').click()">
+
+        <input id="photo-input" type="file" name="photo" accept="image/*" capture="environment" class="hidden" required onchange="previewPhoto(this)" />
+
+        <div id="upload-placeholder">
+          <span class="text-3xl block mb-1">📸</span>
+          <span class="text-sm font-semibold text-gray-700 block">Tap to snap or drag & drop a plate</span>
+          <span class="text-xs text-gray-400">JPG, PNG, or phone camera</span>
+        </div>
+
+        <div id="preview-wrapper" class="hidden space-y-2">
+          <div class="aspect-[4/3] overflow-hidden rounded-xl bg-gray-100">
+            <img id="photo-preview" src="" alt="Preview" class="w-full h-full object-cover" />
+          </div>
+          <p id="photo-filename" class="text-xs text-gray-500 truncate"></p>
+          <span class="inline-block text-xs font-semibold text-orange-600 underline">Tap to change photo</span>
+        </div>
+      </div>
+
+      <button type="submit" class="w-full py-2.5 bg-orange-600 text-white font-semibold text-sm rounded-xl hover:bg-orange-700">
+        Identify Dish & Ingredients
+      </button>
+
+      <div id="ai-spinner" class="htmx-indicator text-center text-xs font-semibold text-orange-600 py-2">
+        ⏳ Identifying dish & ingredients...
+      </div>
+    </form>
+  </div>
+
+  <!-- Live HTMX Ingredient Checklist Target -->
+  <div id="checklist-container"></div>
+</div>
+
+<script>
+function showMode(mode) {
+  document.getElementById('mode-home').classList.toggle('hidden', mode !== 'home');
+  document.getElementById('mode-restaurant').classList.toggle('hidden', mode !== 'restaurant');
+  document.getElementById('btn-home').className = mode === 'home'
+    ? 'py-2 text-sm font-semibold rounded-lg bg-white shadow-sm text-gray-900'
+    : 'py-2 text-sm font-semibold rounded-lg text-gray-500';
+  document.getElementById('btn-rest').className = mode === 'restaurant'
+    ? 'py-2 text-sm font-semibold rounded-lg bg-white shadow-sm text-gray-900'
+    : 'py-2 text-sm font-semibold rounded-lg text-gray-500';
+
+  if (mode === 'restaurant') {
+    document.getElementById('drop-zone').classList.remove('hidden');
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          document.getElementById('gps-lat').value = pos.coords.latitude;
+          document.getElementById('gps-lng').value = pos.coords.longitude;
+          document.getElementById('gps-status').textContent = '📍 Location locked (or search above to override)';
+        },
+        () => {
+          document.getElementById('gps-status').textContent = '📍 GPS unavailable — search or add restaurant above';
+        }
+      );
+    }
+  }
+}
+
+function pickRestaurant(r) {
+  document.getElementById('rest-search-input').value = r.name;
+  document.getElementById('manual-rest-name').value = r.name;
+  document.getElementById('manual-rest-addr').value = r.address || '';
+  document.getElementById('manual-rest-web').value = r.website || '';
+  document.getElementById('manual-rest-lat').value = r.lat || '';
+  document.getElementById('manual-rest-lng').value = r.lng || '';
+  document.getElementById('rest-suggestions').innerHTML = '';
+  document.getElementById('gps-status').textContent = '✅ Selected: ' + r.name;
+}
+
+function previewPhoto(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    document.getElementById('photo-preview').src = e.target.result;
+    document.getElementById('photo-filename').textContent = file.name;
+    document.getElementById('upload-placeholder').classList.add('hidden');
+    document.getElementById('preview-wrapper').classList.remove('hidden');
+  };
+  reader.readAsDataURL(file);
+}
+
+const dropZone = document.getElementById('drop-zone');
+const photoInput = document.getElementById('photo-input');
+
+['dragenter', 'dragover'].forEach(evt => {
+  dropZone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    dropZone.classList.add('border-orange-500', 'bg-orange-50');
+  });
+});
+['dragleave', 'drop'].forEach(evt => {
+  dropZone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('border-orange-500', 'bg-orange-50');
+  });
+});
+dropZone.addEventListener('drop', (e) => {
+  const files = e.dataTransfer.files;
+  if (files.length) {
+    photoInput.files = files;
+    previewPhoto(photoInput);
+  }
+});
+</script>
+{% endblock %}

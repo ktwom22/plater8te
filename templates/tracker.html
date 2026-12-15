@@ -1,0 +1,317 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+  <!-- LEFT COLUMN: Summary, Quick Add & Meals -->
+  <div class="lg:col-span-7 space-y-5">
+
+    <!-- Date Switcher -->
+    <div class="flex items-center justify-between bg-white px-4 py-2.5 rounded-2xl border border-stone-200 shadow-xs">
+      <a href="{{ url_for('tracker', date=prev_date) }}" class="text-xs font-bold text-gray-600 hover:text-orange-600 px-2 py-1">
+        ← Previous Day
+      </a>
+      <span class="text-sm font-black text-gray-900">{{ display_date }}</span>
+      {% if not is_today %}
+      <a href="{{ url_for('tracker', date=next_date) }}" class="text-xs font-bold text-gray-600 hover:text-orange-600 px-2 py-1">
+        Next Day →
+      </a>
+      {% else %}
+      <span class="text-xs text-gray-300 px-2 py-1">Next Day →</span>
+      {% endif %}
+    </div>
+
+    <!-- Daily Summary Card -->
+    <div class="bg-gradient-to-br from-gray-900 to-gray-800 text-white rounded-3xl p-6 shadow-lg">
+      <div class="flex justify-between items-start mb-4">
+        <div>
+          <p class="text-xs uppercase tracking-wider text-gray-400 font-semibold">{{ display_date }}'s Nutrition</p>
+          <h1 class="text-3xl font-extrabold mt-1">
+            {{ daily_calories }} <span class="text-base font-medium text-gray-400">/ {{ daily_goal }} kcal</span>
+          </h1>
+        </div>
+        {% if over_by > 0 %}
+        <span class="inline-block bg-red-500/20 text-red-300 text-xs font-bold px-3 py-1 rounded-full">
+          ✗ {{ over_by }} kcal over
+        </span>
+        {% else %}
+        <span class="inline-block bg-emerald-500/20 text-emerald-300 text-xs font-bold px-3 py-1 rounded-full">
+          ✓ {{ remaining }} kcal left
+        </span>
+        {% endif %}
+      </div>
+
+      <!-- Calorie Progress Bar -->
+      <div class="w-full bg-gray-700 h-3 rounded-full overflow-hidden mb-5">
+        <div
+          class="h-full rounded-full transition-all duration-300 {% if pct > 100 %}bg-red-500{% else %}bg-orange-500{% endif %}"
+          style="width: {{ [pct, 100]|min }}%">
+        </div>
+      </div>
+
+      <!-- Macro Target Bars -->
+      <div class="grid grid-cols-3 gap-3 mb-5">
+        {% for label, val, goal, color in [
+          ('Protein', daily_protein, protein_goal, 'bg-sky-400'),
+          ('Carbs', daily_carbs, carbs_goal, 'bg-amber-400'),
+          ('Fat', daily_fat, fat_goal, 'bg-rose-400')
+        ] %}
+        {% set m_pct = ((val / goal) * 100)|int if goal > 0 else 0 %}
+        <div class="bg-white/5 rounded-xl p-2.5">
+          <div class="flex justify-between text-[11px] mb-1">
+            <span class="text-gray-400 font-semibold">{{ label }}</span>
+            <span class="font-bold">{{ val }}/{{ goal }}g</span>
+          </div>
+          <div class="w-full bg-gray-700 h-1.5 rounded-full overflow-hidden">
+            <div class="h-full {{ color }} rounded-full" style="width: {{ [m_pct, 100]|min }}%"></div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <!-- Adjust Goals (Collapsible) -->
+      <details class="pt-3 border-t border-gray-700 text-xs">
+        <summary class="cursor-pointer text-gray-400 hover:text-white font-semibold">⚙️ Adjust Daily Calorie & Macro Goals</summary>
+        <form method="POST" action="{{ url_for('update_goal') }}" class="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3 items-end">
+          <label class="text-[11px] text-gray-400">Calories
+            <input type="number" name="daily_goal" value="{{ daily_goal }}" step="50" class="w-full mt-1 px-2 py-1 rounded-lg bg-gray-800 border border-gray-600 text-white" />
+          </label>
+          <label class="text-[11px] text-gray-400">Protein (g)
+            <input type="number" name="protein_goal" value="{{ protein_goal }}" class="w-full mt-1 px-2 py-1 rounded-lg bg-gray-800 border border-gray-600 text-white" />
+          </label>
+          <label class="text-[11px] text-gray-400">Carbs (g)
+            <input type="number" name="carbs_goal" value="{{ carbs_goal }}" class="w-full mt-1 px-2 py-1 rounded-lg bg-gray-800 border border-gray-600 text-white" />
+          </label>
+          <label class="text-[11px] text-gray-400">Fat (g)
+            <input type="number" name="fat_goal" value="{{ fat_goal }}" class="w-full mt-1 px-2 py-1 rounded-lg bg-gray-800 border border-gray-600 text-white" />
+          </label>
+          <button type="submit" class="py-1.5 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-lg">Save</button>
+        </form>
+      </details>
+    </div>
+
+    <!-- Quick Add Bar -->
+    <form method="POST" action="{{ url_for('tracker_quick_add') }}"
+      class="bg-white rounded-2xl border border-stone-200 p-3.5 shadow-xs space-y-2">
+      <input type="hidden" name="log_date" value="{{ date_str }}" />
+      <p class="text-xs font-black uppercase tracking-wider text-gray-500">⚡ Quick Add</p>
+      <div class="grid grid-cols-2 sm:grid-cols-6 gap-2">
+        <input type="text" name="name" placeholder="Item (e.g. Coffee)" required
+          class="col-span-2 px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg" />
+        <select name="meal_slot" class="px-2 py-1.5 text-xs border border-stone-200 rounded-lg bg-white">
+          {% for slot in ['Breakfast', 'Lunch', 'Dinner', 'Snack'] %}
+          <option value="{{ slot }}">{{ slot }}</option>
+          {% endfor %}
+        </select>
+        <input type="number" name="calories" placeholder="Cal" required min="0"
+          class="px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg" />
+        <input type="number" name="protein" placeholder="Pro (g)" min="0"
+          class="px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg" />
+        <button type="submit" class="bg-gray-900 hover:bg-black text-white text-xs font-bold rounded-lg py-1.5">
+          + Add
+        </button>
+      </div>
+    </form>
+
+    <!-- Meals Grouped by Slot -->
+    {% if total_count == 0 %}
+    <div class="text-center bg-white rounded-2xl border border-dashed border-gray-300 py-10 px-4">
+      <p class="text-2xl mb-2">🍽️</p>
+      <p class="text-sm font-semibold text-gray-700">No meals logged for {{ display_date }}</p>
+      <a href="{{ url_for('log_page') }}" class="inline-block mt-4 bg-orange-600 text-white text-xs font-bold px-5 py-2.5 rounded-xl hover:bg-orange-700">
+        Log a Meal
+      </a>
+    </div>
+    {% else %}
+      {% for slot, items in grouped.items() %}
+        {% if items %}
+        <div class="space-y-2.5">
+          <h2 class="text-xs font-black uppercase tracking-wider text-gray-500 pl-1">{{ slot }}</h2>
+          {% for meal in items %}
+          <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+            <div class="flex justify-between items-start gap-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-gray-900">{{ meal.name }}</h3>
+                  <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-stone-100 text-stone-600">{{ meal.restaurant }}</span>
+                </div>
+                <p class="text-xs text-gray-400 mt-0.5">{{ meal.log_time }}</p>
+              </div>
+
+              <div class="flex items-center gap-1">
+                <form method="POST" action="{{ url_for('toggle_favorite', meal_id=meal.id) }}">
+                  <button type="submit" title="Pin as Favorite" class="text-base px-1.5 py-0.5 rounded-lg hover:bg-stone-100">
+                    {{ '⭐' if meal.is_favorite else '☆' }}
+                  </button>
+                </form>
+                <form method="POST" action="{{ url_for('delete_logged_meal', meal_id=meal.id) }}">
+                  <button type="submit" class="text-xs text-red-500 hover:text-red-700 font-semibold px-2 py-1 rounded-lg hover:bg-red-50">
+                    Delete
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <form method="POST" action="{{ url_for('update_logged_meal', meal_id=meal.id) }}" class="mt-3 pt-3 border-t border-stone-100 flex flex-wrap items-center gap-2">
+              <label class="text-[11px] text-gray-500">Cal <input type="number" name="calories" value="{{ meal.calories }}" class="w-16 ml-1 px-1.5 py-1 text-xs font-bold border rounded-lg" /></label>
+              <label class="text-[11px] text-gray-500">P <input type="number" name="protein" value="{{ meal.protein }}" class="w-14 ml-1 px-1.5 py-1 text-xs font-bold border rounded-lg" /></label>
+              <label class="text-[11px] text-gray-500">C <input type="number" name="carbs" value="{{ meal.carbs }}" class="w-14 ml-1 px-1.5 py-1 text-xs font-bold border rounded-lg" /></label>
+              <label class="text-[11px] text-gray-500">F <input type="number" name="fat" value="{{ meal.fat }}" class="w-14 ml-1 px-1.5 py-1 text-xs font-bold border rounded-lg" /></label>
+              <button type="submit" class="ml-auto text-xs font-semibold bg-gray-900 text-white px-3 py-1.5 rounded-lg hover:bg-black">
+                Save
+              </button>
+            </form>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+  </div>
+
+  <!-- RIGHT COLUMN: Streaks, Monthly ✓/✗ Calendar, Water, Weight & 14-Day Chart -->
+  <div class="lg:col-span-5 space-y-5">
+
+    <!-- Streak & 7-Day Average -->
+    <div class="grid grid-cols-2 gap-3">
+      <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+        <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Goal Streak</p>
+        <p class="text-2xl font-black text-orange-600 mt-1">🔥 {{ streak }} <span class="text-xs font-semibold text-gray-500">days</span></p>
+      </div>
+      <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+        <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400">7-Day Avg</p>
+        <p class="text-2xl font-black text-gray-900 mt-1">{{ avg_7 }} <span class="text-xs font-semibold text-gray-500">kcal</span></p>
+      </div>
+    </div>
+
+    <!-- Monthly Goal Calendar (✓ / ✗) -->
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <div class="flex items-center justify-between mb-3">
+        <a href="{{ url_for('tracker', date=date_str, year=prev_month_year, month=prev_month_num) }}"
+           class="px-2 py-1 text-xs font-bold text-gray-500 hover:text-orange-600">←</a>
+        <h2 class="text-sm font-black text-gray-900">{{ cal_month_label }}</h2>
+        <a href="{{ url_for('tracker', date=date_str, year=next_month_year, month=next_month_num) }}"
+           class="px-2 py-1 text-xs font-bold text-gray-500 hover:text-orange-600">→</a>
+      </div>
+
+      <div class="grid grid-cols-7 text-center text-[11px] font-bold text-gray-400 mb-1.5">
+        <span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span>
+      </div>
+
+      <div class="grid grid-cols-7 gap-1.5">
+        {% for week in calendar_weeks %}
+          {% for cell in week %}
+            {% if cell is none %}
+              <div class="h-11"></div>
+            {% else %}
+              <a href="{{ url_for('tracker', date=cell.date, year=cell.date[:4], month=cell.date[5:7]|int) }}"
+                 title="{% if cell.calories is not none %}{{ cell.calories }} kcal{% else %}No logs{% endif %}"
+                 class="h-11 rounded-xl flex flex-col items-center justify-center text-xs transition border
+                   {% if cell.is_selected %}border-gray-900 ring-2 ring-gray-900/20{% else %}border-stone-100 hover:border-orange-300{% endif %}
+                   {% if cell.status == 'met' %}bg-emerald-50 text-emerald-800
+                   {% elif cell.status == 'over' %}bg-red-50 text-red-700
+                   {% else %}bg-stone-50 text-gray-500{% endif %}">
+                <span class="text-[11px] font-bold leading-none">{{ cell.day }}</span>
+                {% if cell.status == 'met' %}
+                  <span class="text-xs font-black text-emerald-600 leading-none mt-1">✓</span>
+                {% elif cell.status == 'over' %}
+                  <span class="text-xs font-black text-red-500 leading-none mt-1">✗</span>
+                {% else %}
+                  <span class="text-[10px] text-gray-300 leading-none mt-1">•</span>
+                {% endif %}
+              </a>
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+      </div>
+
+      <div class="flex items-center justify-center gap-4 mt-3 pt-3 border-t border-stone-100 text-[11px] font-semibold text-gray-500">
+        <span><span class="text-emerald-600 font-black">✓</span> Met Goal</span>
+        <span><span class="text-red-500 font-black">✗</span> Over Goal</span>
+        <span><span class="text-gray-300 font-black">•</span> No Log</span>
+      </div>
+    </div>
+
+    <!-- Water Intake Tracker -->
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <div class="flex items-center justify-between mb-2">
+        <div>
+          <h3 class="text-xs font-black uppercase tracking-wider text-gray-500">💧 Water Intake</h3>
+          <p class="text-sm font-bold text-gray-900 mt-0.5">{{ water_glasses }} / 8 glasses <span class="text-xs font-normal text-gray-400">({{ water_glasses * 8 }} oz)</span></p>
+        </div>
+        <div class="flex gap-1.5">
+          <form method="POST" action="{{ url_for('update_water') }}">
+            <input type="hidden" name="log_date" value="{{ date_str }}" />
+            <input type="hidden" name="delta" value="-1" />
+            <button class="w-8 h-8 rounded-lg bg-stone-100 hover:bg-stone-200 font-bold text-sm">−</button>
+          </form>
+          <form method="POST" action="{{ url_for('update_water') }}">
+            <input type="hidden" name="log_date" value="{{ date_str }}" />
+            <input type="hidden" name="delta" value="1" />
+            <button class="w-8 h-8 rounded-lg bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm">+</button>
+          </form>
+        </div>
+      </div>
+      <div class="w-full bg-stone-100 h-2 rounded-full overflow-hidden">
+        <div class="h-full bg-sky-500 rounded-full transition-all" style="width: {{ [(water_glasses / 8 * 100)|int, 100]|min }}%"></div>
+      </div>
+    </div>
+
+    <!-- Daily Weight Check-In -->
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <h3 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-2">⚖️ Daily Weight</h3>
+      <form method="POST" action="{{ url_for('update_weight') }}" class="flex items-center gap-2">
+        <input type="hidden" name="log_date" value="{{ date_str }}" />
+        <input type="number" step="0.1" name="weight" value="{{ weight if weight is not none else '' }}" placeholder="e.g. 175.4 lbs"
+          class="flex-1 px-3 py-2 text-xs font-bold border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500" />
+        <button type="submit" class="px-4 py-2 bg-gray-900 hover:bg-black text-white text-xs font-bold rounded-xl">
+          Log
+        </button>
+      </form>
+    </div>
+
+    <!-- 14-Day Calorie & Weight Trend Chart -->
+    <div class="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+      <h3 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-3">📈 14-Day Trend</h3>
+      <canvas id="trendChart" height="170"></canvas>
+    </div>
+
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+  new Chart(document.getElementById('trendChart'), {
+    type: 'line',
+    data: {
+      labels: {{ chart_labels | tojson }},
+      datasets: [
+        {
+          label: 'Calories',
+          data: {{ chart_cals | tojson }},
+          borderColor: '#ea580c',
+          backgroundColor: 'rgba(234, 88, 12, 0.1)',
+          fill: true,
+          tension: 0.3,
+          yAxisID: 'y'
+        },
+        {
+          label: 'Weight (lbs)',
+          data: {{ chart_weights | tojson }},
+          borderColor: '#0284c7',
+          spanGaps: true,
+          tension: 0.3,
+          yAxisID: 'y1'
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } } },
+      scales: {
+        y: { position: 'left', beginAtZero: true, ticks: { font: { size: 10 } } },
+        y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { font: { size: 10 } } }
+      }
+    }
+  });
+</script>
+{% endblock %}

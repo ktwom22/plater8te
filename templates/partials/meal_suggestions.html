@@ -1,0 +1,19 @@
+{% if matches %}
+<div class="bg-white border border-gray-200 rounded-xl divide-y divide-gray-100 shadow-md overflow-hidden">
+  {% for name in matches %}
+  <button
+    type="button"
+    hx-post="{{ url_for('select_meal') }}"
+    hx-vals='{{ {"meal_name": name} | tojson }}'
+    hx-target="#checklist-container"
+    hx-indicator="#home-spinner"
+    hx-on::before-request="document.getElementById('home-meal-input').value = this.dataset.meal"
+    hx-on::after-request="document.getElementById('meal-suggestions').innerHTML = ''"
+    data-meal="{{ name }}"
+    class="w-full text-left px-4 py-2.5 text-sm hover:bg-orange-50 flex items-center justify-between font-medium transition">
+    <span>{{ name }}</span>
+    <span class="text-xs text-orange-500">Select →</span>
+  </button>
+  {% endfor %}
+</div>
+{% endif %}
