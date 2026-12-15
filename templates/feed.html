@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% block meta_title %}{{ active_category ~ ' Plates & Macros Near You | PlateMap' if active_category else 'PlateMap — Discover Local Restaurant Plates, Calories & Macros' }}{% endblock %}
+{% block meta_description %}{{ 'Browse ' ~ active_category ~ ' dishes with real calorie and macro estimates, restaurant directions, and 1-tap logging on PlateMap.' if active_category else 'Discover real restaurant plates nearby, filter by your remaining calories, explore the map, and log meals in one tap.' }}{% endblock %}
+
 {% block content %}
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -12,8 +15,8 @@
     <form method="GET" action="{{ url_for('feed') }}" class="flex flex-wrap gap-2">
       <input type="text" name="location" value="{{ query }}" placeholder="Search city, restaurant, or dish..."
         class="flex-1 min-w-[200px] px-4 py-3 rounded-xl bg-white text-gray-900 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-gray-900" />
-      <button type="submit" class="px-5 py-3 bg-gray-900 text-white text-sm font-bold rounded-xl hover:bg-black transition">Search</button>
-      <button type="button" onclick="sortNearMe()"
+      <button type="submit" data-track="feed_search" class="px-5 py-3 bg-gray-900 text-white text-sm font-bold rounded-xl hover:bg-black transition">Search</button>
+      <button type="button" onclick="sortNearMe()" data-track="near_me_click"
         class="px-4 py-3 bg-white/20 hover:bg-white/30 backdrop-blur text-white text-sm font-bold rounded-xl transition">
         📍 {{ 'Sorted Near Me' if near_me else 'Near Me' }}
       </button>
@@ -27,6 +30,7 @@
     {% for cat in ['All', 'Burgers', 'Wings', 'Ramen', 'Breakfast', 'Tacos', 'Salad'] %}
     {% set is_active = (active_category == cat) or (cat == 'All' and not active_category) %}
     <a href="{{ url_for('feed', category='' if cat == 'All' else cat, location=query, fits_macros='1' if fits_macros else '') }}"
+       data-track="category_filter" data-track-label="{{ cat }}"
        class="px-3.5 py-1.5 rounded-full text-xs font-bold transition {{ 'bg-gray-900 text-white shadow-sm' if is_active else 'bg-white text-gray-600 border border-stone-200 hover:border-orange-400' }}">
       {{ cat }}
     </a>
@@ -36,12 +40,13 @@
   <div class="flex items-center gap-2">
     {% if current_user %}
     <a href="{{ url_for('feed', category=active_category, location=query, fits_macros='' if fits_macros else '1') }}"
+       data-track="fits_macros_toggle"
        class="px-3.5 py-1.5 rounded-full text-xs font-bold transition border {{ 'bg-emerald-600 text-white border-emerald-600' if fits_macros else 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50' }}">
-      🎯 Fits My Macros (≤{{ remaining_calories }} kcal)
+      🎯 Fits My Macros (less than or equal to {{ remaining_calories }} kcal)
     </a>
     {% endif %}
 
-    <button type="button" onclick="toggleMapView()" id="btn-map-toggle"
+    <button type="button" onclick="toggleMapView()" id="btn-map-toggle" data-track="map_view_toggle"
       class="px-3.5 py-1.5 rounded-full text-xs font-bold bg-white border border-stone-200 hover:border-gray-900 text-gray-800 transition">
       🗺️ Map View
     </button>
@@ -64,6 +69,43 @@
   </div>
   {% endfor %}
 </div>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "PlateMap",
+  "url": "{{ site_base_url }}/",
+  "potentialAction": {
+    "@type": "SearchAction",
+    "target": "{{ site_base_url }}/?location={search_term_string}",
+    "query-input": "required name=search_term_string"
+  }
+}
+</script>
+{% if posts %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {% for post in posts[:10] %}
+    {
+      "@type": "Restaurant",
+      "name": {{ post.restaurant | tojson }},
+      "address": {{ post.location | tojson }},
+      "servesCuisine": {{ post.category | tojson }},
+      "image": {{ (post.photo_url if post.photo_url.startswith('http') else site_base_url ~ post.photo_url) | tojson }}{% if post.lat and post.lng %},
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": {{ post.lat }},
+        "longitude": {{ post.lng }}
+      }{% endif %}
+    }{% if not loop.last %},{% endif %}
+    {% endfor %}
+  ]
+}
+</script>
+{% endif %}
 
 <script>
 const mapPosts = {{ posts | tojson }};

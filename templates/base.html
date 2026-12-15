@@ -4,8 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#ea580c" />
+  <title>{% block meta_title %}PlateMap — Snap, Track, Discover Local Plates &amp; Macros{% endblock %}</title>
+  <meta name="description" content="{% block meta_description %}Discover real restaurant plates nearby, check AI calorie and macro estimates, save spots to try, and track daily nutrition.{% endblock %}" />
+  <meta name="robots" content="{{ 'noindex, follow' if seo_noindex else 'index, follow' }}" />
+  <link rel="canonical" href="{{ canonical_url }}" />
   <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}" />
-  <title>PlateMap — Snap, Track, Discover</title>
+
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="PlateMap" />
+  <meta property="og:title" content="{% block og_title %}PlateMap — Snap, Track, Discover Local Plates &amp; Macros{% endblock %}" />
+  <meta property="og:description" content="{% block og_description %}Discover real restaurant plates nearby, check AI calorie and macro estimates, save spots to try, and track daily nutrition.{% endblock %}" />
+  <meta property="og:url" content="{{ canonical_url }}" />
+  <meta property="og:image" content="{% block og_image %}{{ site_base_url }}/static/manifest.json{% endblock %}" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="{{ self.og_title() }}" />
+  <meta name="twitter:description" content="{{ self.og_description() }}" />
+
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js"></script>
 </head>

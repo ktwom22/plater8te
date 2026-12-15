@@ -7,12 +7,23 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from functools import wraps
+from urllib.parse import quote
 import requests
 from dotenv import load_dotenv
-from flask import Flask, render_template, request, session, redirect, url_for, flash, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    flash,
+    redirect,
+    render_template,
+    request,
+    send_from_directory,
+    session,
+    url_for,
+)
 from openai import OpenAI
 from PIL import Image, ImageEnhance
-from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
 
@@ -35,6 +46,8 @@ ADMIN_USERNAMES = {
     for u in os.environ.get("ADMIN_USERS", "demo").split(",")
     if u.strip()
 }
+
+SEO_NOINDEX_PATHS = {"/login", "/register", "/tracker", "/log", "/my-plates", "/admin-tracker"}
 
 
 # --- SQLITE DATABASE SETUP ---
@@ -235,7 +248,7 @@ def init_db():
 init_db()
 
 
-# --- AUTH & ANALYTICS HELPERS ---
+# --- AUTH, ANALYTICS & SEO HELPERS ---
 def current_user_id():
     return session.get("user_id")
 
@@ -273,6 +286,22 @@ def log_engagement_event(event_name: str, target_label: str = "", path: str = ""
             conn.commit()
     except Exception as e:
         print(f"Analytics event error: {e}")
+
+
+def get_site_base_url():
+    scheme = request.headers.get("X-Forwarded-Proto", request.scheme)
+    host = request.headers.get("X-Forwarded-Host", request.host)
+    return f"{scheme}://{host}"
+
+
+def canonical_url_for_request():
+    base_url = get_site_base_url()
+    if request.path == "/":
+        cat = request.args.get("category", "").strip()
+        if cat:
+            return f"{base_url}/?category={quote(cat)}"
+        return f"{base_url}/"
+    return f"{base_url}{request.path}"
 
 
 def login_required(f):
@@ -316,6 +345,47 @@ def track_page_view():
             session["last_view_id"] = cur.lastrowid
     except Exception as e:
         print(f"Page view tracking error: {e}")
+
+
+@app.route("/robots.txt")
+def robots_txt():
+    base_url = get_site_base_url()
+    lines = [
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /login",
+        "Disallow: /register",
+        "Disallow: /logout",
+        "Disallow: /tracker",
+        "Disallow: /log",
+        "Disallow: /my-plates",
+        "Disallow: /admin-tracker",
+        "Disallow: /analytics/",
+        f"Sitemap: {base_url}/sitemap.xml",
+    ]
+    return Response("\n".join(lines) + "\n", mimetype="text/plain")
+
+
+@app.route("/sitemap.xml")
+def sitemap_xml():
+    base_url = get_site_base_url()
+    categories = ["Burgers", "Wings", "Ramen", "Breakfast", "Tacos", "Salad"]
+
+    urls = [
+        f"<url><loc>{base_url}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>"
+    ]
+    for cat in categories:
+        urls.append(
+            f"<url><loc>{base_url}/?category={quote(cat)}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>"
+        )
+
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(urls)
+        + "\n</urlset>\n"
+    )
+    return Response(xml, mimetype="application/xml")
 
 
 @app.route("/media/<filename>")
@@ -558,10 +628,19 @@ def render_checklist(meal):
 
 
 @app.context_processor
-def inject_user_context():
+def inject_user_and_seo_context():
     uid = current_user_id()
+    base_url = get_site_base_url()
+    noindex = request.path in SEO_NOINDEX_PATHS
+    seo_defaults = {
+        "site_base_url": base_url,
+        "canonical_url": canonical_url_for_request(),
+        "seo_noindex": noindex,
+    }
+
     if not uid:
         return {
+            **seo_defaults,
             "current_user": None,
             "is_admin": False,
             "daily_calories": 0,
@@ -574,6 +653,7 @@ def inject_user_context():
         if not user:
             session.clear()
             return {
+                **seo_defaults,
                 "current_user": None,
                 "is_admin": False,
                 "daily_calories": 0,
@@ -586,6 +666,7 @@ def inject_user_context():
         ).fetchone()[0]
     goal = user["daily_goal"]
     return {
+        **seo_defaults,
         "current_user": user["username"],
         "is_admin": user["username"].strip().lower() in ADMIN_USERNAMES,
         "daily_calories": cal,
