@@ -854,7 +854,7 @@ def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_
                 **p,
                 "tip": f"Snap a photo of your plate at {p['name']} and post it to PlateMap.",
             }
-            for p in places[:4]
+            for p in places[:6]
         ]
 
     compact_places = [
@@ -901,9 +901,9 @@ def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_
                 {
                     "role": "system",
                     "content": (
-                        "You help PlateMap users choose a nearby restaurant (within 5 miles) to visit and post their plate. "
-                        "Pick up to 4 top spots from the provided Google Places list and write a short, "
-                        "inviting one-line prompt (under 14 words) encouraging them to try it and post their plate."
+                        "You help PlateMap users choose a restaurant (within 5 miles) where their plate came from. "
+                        "Rank up to 6 best spots from the provided Google Places list and write a short "
+                        "one-line note (under 14 words) about what they're known for."
                     ),
                 },
                 {
@@ -925,24 +925,24 @@ def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_
     enriched = []
     seen = set()
 
-    for pick in ai_picks[:4]:
+    for pick in ai_picks[:6]:
         matched = by_name.get((pick.get("name") or "").strip().lower())
         if matched and matched["name"].lower() not in seen:
             seen.add(matched["name"].lower())
             enriched.append({
                 **matched,
                 "category": pick.get("category") or matched["category"],
-                "tip": pick.get("tip") or f"Try {matched['name']} and post your plate on PlateMap.",
+                "tip": pick.get("tip") or f"Popular spot for plates at {matched['name']}.",
             })
 
     for p in places:
-        if len(enriched) >= 4:
+        if len(enriched) >= 6:
             break
         if p["name"].lower() not in seen:
             seen.add(p["name"].lower())
             enriched.append({
                 **p,
-                "tip": f"Try {p['name']} and post your plate on PlateMap.",
+                "tip": f"Popular spot for plates at {p['name']}.",
             })
 
     return enriched
@@ -1467,6 +1467,75 @@ def api_nearby_restaurants():
         return jsonify({"places": []})
     places = find_nearby_restaurants_places(lat, lng, radius_meters=NEAR_ME_RADIUS_METERS, limit=6)
     return jsonify({"places": places})
+
+
+@app.route("/api/suggest-restaurants")
+def api_suggest_restaurants():
+    lat = request.args.get("lat", type=float)
+    lng = request.args.get("lng", type=float)
+    location_q = (request.args.get("location") or "").strip()
+
+    places = []
+    center_lat, center_lng = lat, lng
+
+    if location_q and GOOGLE_PLACES_API_KEY:
+        try:
+            url = "https://places.googleapis.com/v1/places:searchText"
+            headers = {
+                "Content-Type": "application/json",
+                "X-Goog-Api-Key": GOOGLE_PLACES_API_KEY,
+                "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.websiteUri,places.googleMapsUri,places.location",
+            }
+            payload = {
+                "textQuery": f"restaurants in {location_q}",
+                "includedType": "restaurant",
+                "maxResultCount": 8,
+            }
+            if lat is not None and lng is not None:
+                payload["locationBias"] = {
+                    "circle": {
+                        "center": {"latitude": lat, "longitude": lng},
+                        "radius": NEAR_ME_RADIUS_METERS,
+                    }
+                }
+            resp = requests.post(url, headers=headers, json=payload, timeout=6)
+            if resp.ok:
+                for p in resp.json().get("places", []):
+                    loc = p.get("location", {})
+                    p_lat = loc.get("latitude")
+                    p_lng = loc.get("longitude")
+                    if center_lat is None and p_lat is not None:
+                        center_lat, center_lng = p_lat, p_lng
+                    name = (p.get("displayName") or {}).get("text") or "Local Restaurant"
+                    address = p.get("formattedAddress") or location_q
+                    dist = (
+                        haversine_miles(center_lat, center_lng, p_lat, p_lng)
+                        if center_lat is not None and center_lng is not None and p_lat is not None and p_lng is not None
+                        else None
+                    )
+                    if dist is not None and dist > NEAR_ME_MAX_MILES:
+                        continue
+                    places.append({
+                        "name": name,
+                        "address": address,
+                        "category": "Restaurant",
+                        "website": p.get("googleMapsUri") or p.get("websiteUri") or "",
+                        "lat": p_lat,
+                        "lng": p_lng,
+                        "distance_mi": dist,
+                    })
+        except Exception as e:
+            print(f"Restaurant suggestion text search failed: {e}")
+    elif lat is not None and lng is not None:
+        places = find_nearby_restaurants_places(lat, lng, radius_meters=NEAR_ME_RADIUS_METERS, limit=8)
+
+    curated = curate_nearby_restaurants_ai(
+        places,
+        center_lat if center_lat is not None else 0.0,
+        center_lng if center_lng is not None else 0.0,
+        category_filter=location_q,
+    )
+    return jsonify({"restaurants": curated})
 
 
 @app.route("/search-restaurants")

@@ -118,7 +118,42 @@
       <input type="hidden" name="manual_lat" id="manual-rest-lat" />
       <input type="hidden" name="manual_lng" id="manual-rest-lng" />
 
-      <p id="gps-status" class="text-xs text-gray-500">📍 Detecting restaurant location...</p>
+      <div class="flex items-center justify-between gap-2">
+        <p id="gps-status" class="text-xs text-gray-500">📍 Detecting restaurant location...</p>
+        <button type="button" onclick="loadSuggestedRestaurants()"
+          class="text-xs font-bold text-orange-600 hover:underline shrink-0">
+          📍 Refresh Nearby
+        </button>
+      </div>
+
+      <!-- ZIP or City, State Lookup -> AI + Google Places Dropdown -->
+      <div class="bg-white border border-gray-200 rounded-xl p-3 space-y-2">
+        <label for="rest-location-input" class="block text-xs font-bold text-gray-700">
+          ZIP or City, State (AI + Google Places within 5 mi)
+        </label>
+        <div class="flex gap-2">
+          <input
+            id="rest-location-input"
+            type="text"
+            placeholder="e.g., 03867 or Rochester, NH"
+            onkeydown="if (event.key === 'Enter') { event.preventDefault(); loadSuggestedRestaurants(); }"
+            class="flex-1 px-3 py-2 rounded-lg border border-gray-200 bg-stone-50 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
+          />
+          <button type="button" onclick="loadSuggestedRestaurants()"
+            class="px-3 py-2 bg-stone-800 hover:bg-black text-white text-xs font-bold rounded-lg shrink-0">
+            Suggest
+          </button>
+        </div>
+
+        <label for="rest-dropdown" class="block text-xs font-bold text-gray-700 pt-1">
+          Select Restaurant From Suggestions
+        </label>
+        <select id="rest-dropdown" onchange="onRestaurantSelect()"
+          class="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          <option value="">-- Suggested restaurants will appear here --</option>
+        </select>
+        <p id="rest-suggestion-meta" class="text-[11px] text-gray-500"></p>
+      </div>
 
       <!-- Manual Restaurant Search / Override -->
       <div>
@@ -127,7 +162,7 @@
           type="text"
           name="rest_q"
           autocomplete="off"
-          placeholder="Optional: Search or add restaurant manually..."
+          placeholder="Optional: Search or type restaurant name..."
           hx-get="{{ url_for('search_restaurants') }}"
           hx-trigger="keyup changed delay:400ms"
           hx-target="#rest-suggestions"
@@ -189,6 +224,8 @@
 </div>
 
 <script>
+let suggestedRestaurants = [];
+
 function showMode(mode) {
   document.getElementById('mode-home').classList.toggle('hidden', mode !== 'home');
   document.getElementById('mode-restaurant').classList.toggle('hidden', mode !== 'restaurant');
@@ -206,25 +243,91 @@ function showMode(mode) {
         (pos) => {
           document.getElementById('gps-lat').value = pos.coords.latitude;
           document.getElementById('gps-lng').value = pos.coords.longitude;
-          document.getElementById('gps-status').textContent = '📍 Location locked (or search above to override)';
+          document.getElementById('gps-status').textContent = '📍 Location locked (or enter ZIP / City, State below)';
+          loadSuggestedRestaurants();
         },
         () => {
-          document.getElementById('gps-status').textContent = '📍 GPS unavailable — search or add restaurant above';
+          document.getElementById('gps-status').textContent = '📍 GPS unavailable — enter ZIP or City, State below';
         }
       );
     }
   }
 }
 
-function pickRestaurant(r) {
-  document.getElementById('rest-search-input').value = r.name;
-  document.getElementById('manual-rest-name').value = r.name;
+function applyRestaurantSelection(r) {
+  document.getElementById('rest-search-input').value = r.name || '';
+  document.getElementById('manual-rest-name').value = r.name || '';
   document.getElementById('manual-rest-addr').value = r.address || '';
   document.getElementById('manual-rest-web').value = r.website || '';
-  document.getElementById('manual-rest-lat').value = r.lat || '';
-  document.getElementById('manual-rest-lng').value = r.lng || '';
+  document.getElementById('manual-rest-lat').value = r.lat ?? '';
+  document.getElementById('manual-rest-lng').value = r.lng ?? '';
   document.getElementById('rest-suggestions').innerHTML = '';
-  document.getElementById('gps-status').textContent = '✅ Selected: ' + r.name;
+  document.getElementById('gps-status').textContent = '✅ Selected: ' + (r.name || '');
+  const metaEl = document.getElementById('rest-suggestion-meta');
+  if (metaEl) {
+    const parts = [];
+    if (r.distance_mi !== null && r.distance_mi !== undefined) parts.push(`${r.distance_mi} mi away`);
+    if (r.address) parts.push(r.address);
+    if (r.tip) parts.push(r.tip);
+    metaEl.textContent = parts.join(' • ');
+  }
+}
+
+function pickRestaurant(r) {
+  applyRestaurantSelection(r);
+}
+
+function onRestaurantSelect() {
+  const select = document.getElementById('rest-dropdown');
+  const idx = parseInt(select.value, 10);
+  if (!Number.isNaN(idx) && suggestedRestaurants[idx]) {
+    applyRestaurantSelection(suggestedRestaurants[idx]);
+  }
+}
+
+async function loadSuggestedRestaurants() {
+  const locInput = document.getElementById('rest-location-input').value.trim();
+  const lat = document.getElementById('gps-lat').value;
+  const lng = document.getElementById('gps-lng').value;
+  const select = document.getElementById('rest-dropdown');
+  const metaEl = document.getElementById('rest-suggestion-meta');
+
+  const params = new URLSearchParams();
+  if (locInput) params.set('location', locInput);
+  if (lat && lng) {
+    params.set('lat', lat);
+    params.set('lng', lng);
+  }
+  if (!params.toString()) {
+    if (metaEl) metaEl.textContent = 'Enter a ZIP code or City, State (e.g., 03867 or Rochester, NH) or enable location.';
+    return;
+  }
+
+  if (metaEl) metaEl.textContent = 'Loading AI + Google Places suggestions...';
+  try {
+    const resp = await fetch(`/api/suggest-restaurants?${params.toString()}`);
+    const data = await resp.json();
+    suggestedRestaurants = data.restaurants || [];
+
+    select.innerHTML = '<option value="">-- Choose a suggested restaurant (' + suggestedRestaurants.length + ') --</option>';
+    suggestedRestaurants.forEach((r, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      const distText = (r.distance_mi !== null && r.distance_mi !== undefined) ? ` (${r.distance_mi} mi)` : '';
+      const addrText = r.address ? ` — ${r.address}` : '';
+      opt.textContent = `${r.name}${distText}${addrText}`;
+      select.appendChild(opt);
+    });
+
+    if (suggestedRestaurants.length > 0) {
+      select.value = '0';
+      applyRestaurantSelection(suggestedRestaurants[0]);
+    } else if (metaEl) {
+      metaEl.textContent = 'No restaurant suggestions found—try another ZIP/City or type manually below.';
+    }
+  } catch (err) {
+    if (metaEl) metaEl.textContent = 'Could not load restaurant suggestions.';
+  }
 }
 
 function syncAndPreviewPhoto(sourceInput) {
