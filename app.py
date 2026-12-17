@@ -43,6 +43,9 @@ api_key = os.environ.get("OPENAI_API_KEY")
 client = OpenAI(api_key=api_key) if api_key else None
 GOOGLE_PLACES_API_KEY = os.environ.get("GOOGLE_PLACES_API_KEY", "")
 
+NEAR_ME_MAX_MILES = 5.0
+NEAR_ME_RADIUS_METERS = NEAR_ME_MAX_MILES * 1609.344
+
 ADMIN_USERNAMES = {
     u.strip().lower()
     for u in os.environ.get("ADMIN_USERS", "demo").split(",")
@@ -708,7 +711,7 @@ def find_nearest_restaurant(lat: float, lng: float):
     return None
 
 
-def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float = 4000.0, limit: int = 8):
+def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float = NEAR_ME_RADIUS_METERS, limit: int = 8):
     if not GOOGLE_PLACES_API_KEY:
         return []
     url = "https://places.googleapis.com/v1/places:searchNearby"
@@ -735,6 +738,7 @@ def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float 
     if not resp.ok:
         return []
 
+    max_miles = radius_meters / 1609.344
     results = []
     for p in resp.json().get("places", []):
         loc = p.get("location", {})
@@ -752,6 +756,8 @@ def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float 
             if p_lat is not None and p_lng is not None
             else None
         )
+        if dist is not None and dist > max_miles:
+            continue
         results.append({
             "name": name,
             "address": address,
@@ -820,7 +826,7 @@ def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_
                 {
                     "role": "system",
                     "content": (
-                        "You help PlateMap users choose a nearby restaurant to visit and post their plate. "
+                        "You help PlateMap users choose a nearby restaurant (within 5 miles) to visit and post their plate. "
                         "Pick up to 4 top spots from the provided Google Places list and write a short, "
                         "inviting one-line prompt (under 14 words) encouraging them to try it and post their plate."
                     ),
@@ -829,6 +835,7 @@ def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_
                     "role": "user",
                     "content": json.dumps({
                         "user_coords": {"lat": lat, "lng": lng},
+                        "max_radius_miles": NEAR_ME_MAX_MILES,
                         "category_filter": category_filter or "any",
                         "nearby_places": compact_places,
                     }),
@@ -867,7 +874,7 @@ def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_
 
 
 def get_nearby_restaurant_suggestions(lat: float, lng: float, category_filter: str = ""):
-    places = find_nearby_restaurants_places(lat, lng)
+    places = find_nearby_restaurants_places(lat, lng, radius_meters=NEAR_ME_RADIUS_METERS)
     return curate_nearby_restaurants_ai(places, lat, lng, category_filter=category_filter)
 
 
@@ -1087,9 +1094,15 @@ def feed():
 
     near_me = user_lat is not None and user_lng is not None
     if near_me:
+        within_5_mi = []
         for p in posts:
-            p["distance_mi"] = haversine_miles(user_lat, user_lng, p["lat"], p["lng"]) if p.get("lat") and p.get("lng") else None
-        posts.sort(key=lambda x: x["distance_mi"] if x["distance_mi"] is not None else 99999)
+            if p.get("lat") is not None and p.get("lng") is not None:
+                dist = haversine_miles(user_lat, user_lng, p["lat"], p["lng"])
+                if dist <= NEAR_ME_MAX_MILES:
+                    p["distance_mi"] = dist
+                    within_5_mi.append(p)
+        within_5_mi.sort(key=lambda x: x["distance_mi"])
+        posts = within_5_mi
 
     nearby_suggestions = []
     if near_me and not posts:
@@ -1341,7 +1354,7 @@ def api_nearby_restaurants():
     lng = request.args.get("lng", type=float)
     if lat is None or lng is None:
         return jsonify({"places": []})
-    places = find_nearby_restaurants_places(lat, lng, radius_meters=3000.0, limit=6)
+    places = find_nearby_restaurants_places(lat, lng, radius_meters=NEAR_ME_RADIUS_METERS, limit=6)
     return jsonify({"places": places})
 
 
