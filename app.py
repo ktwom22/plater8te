@@ -694,6 +694,169 @@ def find_nearest_restaurant(lat: float, lng: float):
     return None
 
 
+def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float = 4000.0, limit: int = 8):
+    if not GOOGLE_PLACES_API_KEY:
+        return []
+    url = "https://places.googleapis.com/v1/places:searchNearby"
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": GOOGLE_PLACES_API_KEY,
+        "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.websiteUri,places.googleMapsUri,places.location,places.primaryTypeDisplayName",
+    }
+    payload = {
+        "includedTypes": ["restaurant", "cafe", "bakery", "bar", "fast_food_restaurant"],
+        "maxResultCount": max(1, min(limit, 20)),
+        "rankPreference": "DISTANCE",
+        "locationRestriction": {
+            "circle": {
+                "center": {"latitude": lat, "longitude": lng},
+                "radius": radius_meters,
+            }
+        },
+    }
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=5)
+    except Exception:
+        return []
+    if not resp.ok:
+        return []
+
+    results = []
+    for p in resp.json().get("places", []):
+        loc = p.get("location", {})
+        p_lat = loc.get("latitude")
+        p_lng = loc.get("longitude")
+        name = (p.get("displayName") or {}).get("text") or "Local Spot"
+        address = p.get("formattedAddress") or ""
+        maps_url = (
+            p.get("googleMapsUri")
+            or p.get("websiteUri")
+            or f"https://www.google.com/maps/search/?api=1&query={quote(f'{name} {address}'.strip())}"
+        )
+        dist = (
+            haversine_miles(lat, lng, p_lat, p_lng)
+            if p_lat is not None and p_lng is not None
+            else None
+        )
+        results.append({
+            "name": name,
+            "address": address,
+            "category": (p.get("primaryTypeDisplayName") or {}).get("text") or "Restaurant",
+            "website": maps_url,
+            "lat": p_lat,
+            "lng": p_lng,
+            "distance_mi": dist,
+        })
+    return results
+
+
+def curate_nearby_restaurants_ai(places: list, lat: float, lng: float, category_filter: str = ""):
+    if not places:
+        return []
+    if not client:
+        return [
+            {
+                **p,
+                "tip": f"Snap a photo of your plate at {p['name']} and post it to PlateMap.",
+            }
+            for p in places[:4]
+        ]
+
+    compact_places = [
+        {
+            "name": p["name"],
+            "address": p["address"],
+            "category": p["category"],
+            "distance_mi": p["distance_mi"],
+        }
+        for p in places[:8]
+    ]
+
+    try:
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "restaurant_recommendations",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "suggestions": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "category": {"type": "string"},
+                                        "tip": {"type": "string"},
+                                    },
+                                    "required": ["name", "category", "tip"],
+                                    "additionalProperties": False,
+                                },
+                            }
+                        },
+                        "required": ["suggestions"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You help PlateMap users choose a nearby restaurant to visit and post their plate. "
+                        "Pick up to 4 top spots from the provided Google Places list and write a short, "
+                        "inviting one-line prompt (under 14 words) encouraging them to try it and post their plate."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps({
+                        "user_coords": {"lat": lat, "lng": lng},
+                        "category_filter": category_filter or "any",
+                        "nearby_places": compact_places,
+                    }),
+                },
+            ],
+        )
+        ai_picks = json.loads(response.choices[0].message.content).get("suggestions", [])
+    except Exception:
+        ai_picks = []
+
+    by_name = {p["name"].lower(): p for p in places}
+    enriched = []
+    seen = set()
+
+    for pick in ai_picks[:4]:
+        matched = by_name.get((pick.get("name") or "").strip().lower())
+        if matched and matched["name"].lower() not in seen:
+            seen.add(matched["name"].lower())
+            enriched.append({
+                **matched,
+                "category": pick.get("category") or matched["category"],
+                "tip": pick.get("tip") or f"Try {matched['name']} and post your plate on PlateMap.",
+            })
+
+    for p in places:
+        if len(enriched) >= 4:
+            break
+        if p["name"].lower() not in seen:
+            seen.add(p["name"].lower())
+            enriched.append({
+                **p,
+                "tip": f"Try {p['name']} and post your plate on PlateMap.",
+            })
+
+    return enriched
+
+
+def get_nearby_restaurant_suggestions(lat: float, lng: float, category_filter: str = ""):
+    places = find_nearby_restaurants_places(lat, lng)
+    return curate_nearby_restaurants_ai(places, lat, lng, category_filter=category_filter)
+
+
 def analyze_dish_with_vision(filepath: str, restaurant_info=None):
     if not client:
         raise RuntimeError("OPENAI_API_KEY is missing from your .env file.")
@@ -884,10 +1047,15 @@ def feed():
     if fits_macros:
         posts = [p for p in posts if p["calories"] <= remaining_cal]
 
-    if user_lat is not None and user_lng is not None:
+    near_me = user_lat is not None and user_lng is not None
+    if near_me:
         for p in posts:
             p["distance_mi"] = haversine_miles(user_lat, user_lng, p["lat"], p["lng"]) if p.get("lat") and p.get("lng") else None
         posts.sort(key=lambda x: x["distance_mi"] if x["distance_mi"] is not None else 99999)
+
+    nearby_suggestions = []
+    if near_me and not posts:
+        nearby_suggestions = get_nearby_restaurant_suggestions(user_lat, user_lng, category_filter=cat)
 
     return render_template(
         "feed.html",
@@ -895,7 +1063,8 @@ def feed():
         query=q,
         active_category=cat,
         fits_macros=fits_macros,
-        near_me=user_lat is not None,
+        near_me=near_me,
+        nearby_suggestions=nearby_suggestions,
     )
 
 
@@ -1464,7 +1633,6 @@ def save_meal():
     meal_slot = request.form.get("meal_slot") or default_meal_slot()
     shared_public = request.form.get("share_public") == "on" and bool(meal.get("photo_url"))
 
-    # Require login to post publicly or save permanent recipe/history; save pending state so nothing is lost
     if not uid:
         session["pending_meal_save"] = {
             "meal": meal,
