@@ -10,7 +10,7 @@
 <div class="bg-gradient-to-r from-orange-600 to-amber-500 rounded-3xl p-6 md:p-8 text-white shadow-md mb-6">
   <div class="max-w-3xl">
     <h1 class="text-2xl md:text-3xl font-black tracking-tight">Discover real plates nearby</h1>
-    <p class="text-sm text-orange-100 mt-1 mb-5">Filter by your remaining calories, explore the map, or save plates for later.</p>
+    <p class="text-sm text-orange-100 mt-1 mb-5">Filter by your remaining calories, explore spots within 5 miles, or pick a nearby place and post your plate.</p>
 
     <form method="GET" action="{{ url_for('feed') }}" class="flex flex-wrap gap-2">
       <input type="text" name="location" value="{{ query }}" placeholder="Search city, restaurant, or dish..."
@@ -18,7 +18,7 @@
       <button type="submit" data-track="feed_search" class="px-5 py-3 bg-gray-900 text-white text-sm font-bold rounded-xl hover:bg-black transition">Search</button>
       <button type="button" onclick="sortNearMe()" data-track="near_me_click"
         class="px-4 py-3 bg-white/20 hover:bg-white/30 backdrop-blur text-white text-sm font-bold rounded-xl transition">
-        📍 {{ 'Sorted Near Me' if near_me else 'Near Me' }}
+        📍 {{ 'Within 5 Mi (Active)' if near_me else 'Near Me (5 Mi)' }}
       </button>
     </form>
   </div>
@@ -63,11 +63,157 @@
   {% for post in posts %}
     {% include "partials/post_card.html" %}
   {% else %}
-  <div class="col-span-full text-center bg-white rounded-2xl border border-dashed border-stone-300 py-12">
-    <p class="text-sm font-semibold text-gray-500">No plates match that filter yet.</p>
-    <a href="{{ url_for('feed') }}" class="inline-block mt-3 text-xs font-bold text-orange-600 hover:underline">Clear filters</a>
+  <div class="col-span-full bg-white rounded-3xl border border-stone-200 p-6 md:p-8 shadow-sm">
+    {% if near_me and nearby_suggestions %}
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-5">
+      <div>
+        <h2 class="text-lg font-black text-gray-900">Nearby restaurants within 5 miles</h2>
+        <p class="text-xs text-gray-500">Pick a spot below to post your plate and rate it from 1 to 5 stars.</p>
+      </div>
+      <a href="{{ url_for('feed') }}" class="text-xs font-bold text-orange-600 hover:underline">Clear filter</a>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+      {% for spot in nearby_suggestions %}
+      <div class="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between gap-3">
+        <div>
+          <div class="flex items-start justify-between gap-2">
+            <h3 class="text-sm font-black text-gray-900">{{ spot.name }}</h3>
+            {% if spot.distance_mi is not none %}
+            <span class="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-orange-700">{{ spot.distance_mi }} mi</span>
+            {% endif %}
+          </div>
+          {% if spot.address %}
+          <p class="text-xs text-gray-500 mt-1">{{ spot.address }}</p>
+          {% endif %}
+          {% if spot.tip %}
+          <p class="text-xs text-stone-600 mt-2 italic">"{{ spot.tip }}"</p>
+          {% endif %}
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-stone-200/80">
+          <button type="button"
+            onclick='openPostPlateModal({{ spot.name | tojson }}, {{ spot.address | tojson }}, {{ (spot.lat or "") | tojson }}, {{ (spot.lng or "") | tojson }})'
+            class="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold transition">
+            + Pick &amp; Post Your Plate
+          </button>
+          {% if spot.website %}
+          <a href="{{ spot.website }}" target="_blank" rel="noopener" class="text-xs font-bold text-gray-700 hover:text-orange-600">
+            Maps ↗
+          </a>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% elif near_me %}
+    <div class="text-center py-6">
+      <p class="text-sm font-semibold text-gray-600">No plates or Google Places restaurants found within 5 miles right now.</p>
+      <a href="{{ url_for('feed') }}" class="inline-block mt-3 text-xs font-bold text-orange-600 hover:underline">Clear filters</a>
+    </div>
+    {% else %}
+    <div class="text-center py-6">
+      <p class="text-sm font-semibold text-gray-500">No plates match that filter yet.</p>
+      <a href="{{ url_for('feed') }}" class="inline-block mt-3 text-xs font-bold text-orange-600 hover:underline">Clear filters</a>
+    </div>
+    {% endif %}
   </div>
   {% endfor %}
+</div>
+
+<!-- Pick & Post Plate Modal (1-5 Star Rating) -->
+<div id="post-plate-modal" class="fixed inset-0 z-50 hidden bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+  <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-stone-200">
+    <div class="flex items-center justify-between mb-4">
+      <h3 class="text-lg font-black text-gray-900">Post Your Plate</h3>
+      <button type="button" onclick="closePostPlateModal()" class="text-gray-400 hover:text-gray-700 text-lg font-bold">✕</button>
+    </div>
+
+    <form method="POST" action="{{ url_for('post_nearby_place') }}" class="space-y-3">
+      <input type="hidden" name="lat" id="modal-lat" />
+      <input type="hidden" name="lng" id="modal-lng" />
+      <input type="hidden" name="rating" id="modal-rating-input" value="4.5" />
+
+      <div>
+        <label class="block text-xs font-bold text-gray-700 mb-1">Restaurant</label>
+        <input type="text" name="restaurant" id="modal-restaurant" required
+          class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm text-gray-900" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-gray-700 mb-1">Address / Location</label>
+        <input type="text" name="location" id="modal-location"
+          class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm text-gray-900" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-gray-700 mb-1">Dish Name</label>
+        <input type="text" name="dish" placeholder="e.g., Crispy Chicken Sandwich" required
+          class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm text-gray-900" />
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-xs font-bold text-gray-700 mb-1">Category</label>
+          <select name="category" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm text-gray-900 bg-white">
+            <option value="Food">Food</option>
+            <option value="Burgers">Burgers</option>
+            <option value="Wings">Wings</option>
+            <option value="Ramen">Ramen</option>
+            <option value="Breakfast">Breakfast</option>
+            <option value="Tacos">Tacos</option>
+            <option value="Salad">Salad</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-gray-700 mb-1">Calories (kcal)</label>
+          <input type="number" name="calories" min="0" value="650"
+            class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm text-gray-900" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="block text-xs font-bold text-gray-600 mb-1">Protein (g)</label>
+          <input type="number" name="protein" min="0" value="35"
+            class="w-full px-3 py-1.5 rounded-xl border border-stone-300 text-xs text-gray-900" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-gray-600 mb-1">Carbs (g)</label>
+          <input type="number" name="carbs" min="0" value="55"
+            class="w-full px-3 py-1.5 rounded-xl border border-stone-300 text-xs text-gray-900" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-gray-600 mb-1">Fat (g)</label>
+          <input type="number" name="fat" min="0" value="25"
+            class="w-full px-3 py-1.5 rounded-xl border border-stone-300 text-xs text-gray-900" />
+        </div>
+      </div>
+
+      <!-- Obvious 1-5 Star Rating Selector -->
+      <div class="rounded-2xl bg-amber-50/80 border border-amber-200 p-3">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-xs font-black text-gray-900">Your Star Rating (1–5 Stars)</span>
+          <span id="modal-rating-label" class="text-xs font-black text-amber-700">4.5 / 5 ★</span>
+        </div>
+        <div id="star-picker" class="flex items-center gap-1.5 text-2xl select-none cursor-pointer">
+          {% for s in range(1, 6) %}
+          <button type="button" data-star="{{ s }}" onclick="setStarRating({{ s }})"
+            class="star-btn text-amber-400 hover:scale-110 transition focus:outline-none"
+            aria-label="Rate {{ s }} out of 5 stars">★</button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2">
+        <button type="button" onclick="closePostPlateModal()" class="px-4 py-2 rounded-xl border border-stone-300 text-xs font-bold text-gray-700">
+          Cancel
+        </button>
+        <button type="submit" class="px-4 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-bold">
+          Post Plate
+        </button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <script type="application/ld+json">
@@ -121,8 +267,8 @@ function toggleMapView() {
 
   if (showingMap && !mapInstance) {
     const withCoords = mapPosts.filter(p => p.lat && p.lng);
-    const center = withCoords.length ? [withCoords[0].lat, withCoords[0].lng] : [42.8, -70.9];
-    mapInstance = L.map('plate-map').setView(center, 10);
+    const center = withCoords.length ? [withCoords[0].lat, withCoords[0].lng] : [43.1426, -70.9751];
+    mapInstance = L.map('plate-map').setView(center, 11);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap'
     }).addTo(mapInstance);
@@ -132,7 +278,7 @@ function toggleMapView() {
         <div style="width:180px;font-family:sans-serif">
           <img src="${p.photo_url}" style="width:100%;height:100px;object-fit:cover;border-radius:8px;margin-bottom:6px" />
           <strong style="font-size:13px">${p.dish}</strong><br/>
-          <span style="font-size:11px;color:#666">${p.restaurant} • ~${p.calories} kcal</span><br/>
+          <span style="font-size:11px;color:#666">${p.restaurant} • ~${p.calories} kcal • ${p.rating}★</span><br/>
           <a href="${p.directions_url}" target="_blank" style="font-size:11px;color:#ea580c;font-weight:bold">Directions ↗</a>
         </div>
       `);
@@ -149,8 +295,34 @@ function sortNearMe() {
       url.searchParams.set("lng", pos.coords.longitude);
       window.location.href = url.toString();
     },
-    () => alert("Could not get your location.")
+    () => alert("Could not get your location. Please allow location access in your browser.")
   );
+}
+
+function setStarRating(starNum) {
+  const input = document.getElementById('modal-rating-input');
+  const label = document.getElementById('modal-rating-label');
+  const val = Number(starNum) || 5;
+  input.value = val.toFixed(1);
+  label.textContent = `${val} / 5 ★`;
+  document.querySelectorAll('#star-picker .star-btn').forEach(btn => {
+    const s = Number(btn.dataset.star);
+    btn.classList.toggle('text-amber-400', s <= val);
+    btn.classList.toggle('text-stone-300', s > val);
+  });
+}
+
+function openPostPlateModal(name, address, lat, lng) {
+  document.getElementById('modal-restaurant').value = name || '';
+  document.getElementById('modal-location').value = address || '';
+  document.getElementById('modal-lat').value = lat || '';
+  document.getElementById('modal-lng').value = lng || '';
+  setStarRating(5);
+  document.getElementById('post-plate-modal').classList.remove('hidden');
+}
+
+function closePostPlateModal() {
+  document.getElementById('post-plate-modal').classList.add('hidden');
 }
 </script>
 {% endblock %}

@@ -11,11 +11,17 @@
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
     <div>
       <h1 class="text-2xl font-black text-gray-900">Site Activity & Engagement</h1>
-      <p class="text-xs text-gray-500">Live visits, time spent on pages, and user engagement from SQLite.</p>
+      <p class="text-xs text-gray-500">Live visits, time spent on pages, and user engagement from SQLite (robot crawlers filtered).</p>
     </div>
-    <a href="{{ url_for('admin_tracker') }}" class="self-start px-4 py-2 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black">
-      ↻ Refresh
-    </a>
+    <div class="flex items-center gap-2 self-start">
+      <button type="button" id="btn-toggle-bots" onclick="toggleBotRows()"
+        class="px-3.5 py-2 rounded-xl border border-stone-300 bg-white text-gray-800 text-xs font-bold hover:bg-stone-50">
+        🤖 Bots Hidden
+      </button>
+      <a href="{{ url_for('admin_tracker') }}" class="px-4 py-2 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black">
+        ↻ Refresh
+      </a>
+    </div>
   </div>
 
   <!-- Summary Cards -->
@@ -104,7 +110,9 @@
           </thead>
           <tbody class="divide-y divide-stone-100">
             {% for v in recent_views %}
-            <tr>
+            {% set v_meta = ((v.username or '') ~ ' ' ~ (v.referrer or ''))|lower %}
+            {% set is_bot_row = ('bot' in v_meta) or ('crawler' in v_meta) or ('spider' in v_meta) or ('slurp' in v_meta) or ('headless' in v_meta) or ('curl/' in v_meta) or ('python-requests' in v_meta) %}
+            <tr class="{{ 'bot-activity-row hidden' if is_bot_row else '' }}">
               <td class="py-2 pr-2 font-semibold text-gray-700">{{ v.username }}</td>
               <td class="py-2 px-2 font-bold text-gray-900">{{ v.path }}</td>
               <td class="py-2 px-2 text-orange-600 font-bold">{{ v.duration_sec }}s</td>
@@ -120,7 +128,9 @@
       <h2 class="text-xs font-black uppercase tracking-wider text-gray-500 mb-3">Recent Interactions</h2>
       <div class="space-y-1.5 text-xs">
         {% for e in recent_events %}
-        <div class="flex items-center justify-between gap-2 py-1.5 border-b border-stone-100 last:border-0">
+        {% set e_meta = ((e.username or '') ~ ' ' ~ (e.target_label or ''))|lower %}
+        {% set is_bot_ev = ('bot' in e_meta) or ('crawler' in e_meta) or ('spider' in e_meta) or ('slurp' in e_meta) or ('headless' in e_meta) or ('curl/' in e_meta) or ('python-requests' in e_meta) %}
+        <div class="flex items-center justify-between gap-2 py-1.5 border-b border-stone-100 last:border-0 {{ 'bot-activity-row hidden' if is_bot_ev else '' }}">
           <div class="min-w-0">
             <span class="font-bold text-gray-800">{{ e.username }}</span>
             <span class="text-orange-600 font-semibold mx-1">{{ e.event_name }}</span>
@@ -133,5 +143,19 @@
     </div>
   </div>
 </div>
+
+<script>
+let botsHidden = true;
+function toggleBotRows() {
+  botsHidden = !botsHidden;
+  document.querySelectorAll('.bot-activity-row').forEach(el => {
+    el.classList.toggle('hidden', botsHidden);
+  });
+  const btn = document.getElementById('btn-toggle-bots');
+  if (btn) {
+    btn.textContent = botsHidden ? '🤖 Bots Hidden' : '🤖 Showing Bots';
+  }
+}
+</script>
 {% endif %}
 {% endblock %}

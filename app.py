@@ -713,12 +713,13 @@ def find_nearest_restaurant(lat: float, lng: float):
 
 def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float = NEAR_ME_RADIUS_METERS, limit: int = 8):
     if not GOOGLE_PLACES_API_KEY:
+        print("Google Places skipped: GOOGLE_PLACES_API_KEY is not set.")
         return []
     url = "https://places.googleapis.com/v1/places:searchNearby"
     headers = {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": GOOGLE_PLACES_API_KEY,
-        "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.websiteUri,places.googleMapsUri,places.location,places.primaryTypeDisplayName",
+        "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.websiteUri,places.googleMapsUri,places.location",
     }
     payload = {
         "includedTypes": ["restaurant", "cafe", "bakery", "bar", "fast_food_restaurant"],
@@ -727,15 +728,17 @@ def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float 
         "locationRestriction": {
             "circle": {
                 "center": {"latitude": lat, "longitude": lng},
-                "radius": radius_meters,
+                "radius": min(float(radius_meters), 50000.0),
             }
         },
     }
     try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=5)
-    except Exception:
+        resp = requests.post(url, headers=headers, json=payload, timeout=6)
+    except Exception as e:
+        print(f"Google Places request error: {e}")
         return []
     if not resp.ok:
+        print(f"Google Places searchNearby failed ({resp.status_code}): {resp.text[:300]}")
         return []
 
     max_miles = radius_meters / 1609.344
@@ -761,7 +764,7 @@ def find_nearby_restaurants_places(lat: float, lng: float, radius_meters: float 
         results.append({
             "name": name,
             "address": address,
-            "category": (p.get("primaryTypeDisplayName") or {}).get("text") or "Restaurant",
+            "category": "Restaurant",
             "website": maps_url,
             "lat": p_lat,
             "lng": p_lng,
@@ -1117,6 +1120,41 @@ def feed():
         near_me=near_me,
         nearby_suggestions=nearby_suggestions,
     )
+
+
+@app.route("/feed/post-place", methods=["POST"])
+@login_required
+def post_nearby_place():
+    uid = current_user_id()
+    restaurant = (request.form.get("restaurant") or "").strip() or "Local Restaurant"
+    dish = (request.form.get("dish") or "").strip() or "Plate Check-In"
+    location = (request.form.get("location") or "").strip() or "Nearby"
+    category = (request.form.get("category") or "Food").strip() or "Food"
+    rating = normalize_star_rating(request.form.get("rating"), default=4.5)
+    calories = max(0, int(round(float(request.form.get("calories") or 0))))
+    protein = max(0, int(round(float(request.form.get("protein") or 0))))
+    carbs = max(0, int(round(float(request.form.get("carbs") or 0))))
+    fat = max(0, int(round(float(request.form.get("fat") or 0))))
+    lat = request.form.get("lat", type=float)
+    lng = request.form.get("lng", type=float)
+    photo_url = (request.form.get("photo_url") or "").strip() or "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&q=80"
+
+    q_str = quote(f"{restaurant} {location}")
+    website = f"https://www.google.com/maps/search/?api=1&query={q_str}"
+    directions_url = f"https://www.google.com/maps/dir/?api=1&destination={q_str}"
+
+    with get_db() as conn:
+        conn.execute("""
+            INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            uid, session.get("username", "You"), dish, restaurant, location,
+            category, rating, calories, protein, carbs, fat,
+            photo_url, website, directions_url, lat, lng
+        ))
+        conn.commit()
+    log_engagement_event("post_nearby_place", f"{restaurant}: {dish}", "/")
+    return redirect(url_for("feed"))
 
 
 def render_single_card(post_id):
