@@ -24,7 +24,7 @@ from flask import (
     url_for,
 )
 from openai import OpenAI
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
 from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
@@ -655,6 +655,7 @@ def enhance_food_photo_ai(filepath: str):
 
 def quick_pillow_polish(filepath: str):
     with Image.open(filepath) as img:
+        img = ImageOps.exif_transpose(img)
         img = img.convert("RGB")
         img = ImageEnhance.Color(img).enhance(1.12)
         img = ImageEnhance.Contrast(img).enhance(1.06)
