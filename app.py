@@ -129,7 +129,7 @@ def init_db():
                 restaurant TEXT NOT NULL,
                 location TEXT DEFAULT 'Nearby',
                 category TEXT DEFAULT 'Food',
-                rating REAL DEFAULT 8.5,
+                rating REAL DEFAULT 4.5,
                 calories INTEGER DEFAULT 0,
                 protein INTEGER DEFAULT 0,
                 carbs INTEGER DEFAULT 0,
@@ -231,7 +231,7 @@ def init_db():
                 VALUES (0, 'PlateMap', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, [
                 (
-                    "Spicy Tonkotsu Ramen", "Yume Wo Katare", "Cambridge, MA", "Ramen", 9.4,
+                    "Spicy Tonkotsu Ramen", "Yume Wo Katare", "Cambridge, MA", "Ramen", 4.8,
                     780, 38, 82, 32,
                     "https://images.unsplash.com/photo-1569718212165-3a8278d5f624?w=600&q=80",
                     "https://www.google.com/maps/search/?api=1&query=Yume+Wo+Katare+Cambridge+MA",
@@ -239,7 +239,7 @@ def init_db():
                     42.3876, -71.1195
                 ),
                 (
-                    "Truffle Smash Burger", "Local Grill & Tap", "Portsmouth, NH", "Burgers", 8.9,
+                    "Truffle Smash Burger", "Local Grill & Tap", "Portsmouth, NH", "Burgers", 4.5,
                     890, 46, 54, 52,
                     "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=600&q=80",
                     "https://www.google.com/maps/search/?api=1&query=Local+Grill+and+Tap+Portsmouth+NH",
@@ -307,6 +307,16 @@ def canonical_url_for_request():
             return f"{base_url}/?category={quote(cat)}"
         return f"{base_url}/"
     return f"{base_url}{request.path}"
+
+
+def normalize_star_rating(raw_val, default=4.5):
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        val = float(default)
+    if val > 5.0:
+        val = round(val / 2.0, 1)
+    return round(max(1.0, min(5.0, val)), 1)
 
 
 def login_required(f):
@@ -401,13 +411,14 @@ def resume_pending_action_after_login(uid: int, username: str):
                 q_str = quote(f"{restaurant} {location}")
                 website = (form_data.get("website") or "").strip() or meal_data.get("website") or f"https://www.google.com/maps/search/?api=1&query={q_str}"
                 directions_url = f"https://www.google.com/maps/dir/?api=1&destination={q_str}"
+                star_rating = normalize_star_rating(form_data.get("rating"), default=4.5)
                 conn.execute("""
                     INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     uid, username, dish_name, restaurant, location,
                     form_data.get("category") or meal_data.get("category", "Food"),
-                    float(form_data.get("rating") or 8.5),
+                    star_rating,
                     total_cal, total_pro, total_carbs, total_fat,
                     meal_data["photo_url"].split("?")[0], website, directions_url,
                     meal_data.get("lat"), meal_data.get("lng")
@@ -422,6 +433,7 @@ def resume_pending_action_after_login(uid: int, username: str):
         location = (pending_feed_post.get("location") or "").strip() or "Nearby"
         q_str = quote(f"{restaurant} {location}")
         photo_url = (pending_feed_post.get("photo_url") or "").strip() or "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&q=80"
+        star_rating = normalize_star_rating(pending_feed_post.get("rating"), default=4.5)
         with get_db() as conn:
             conn.execute("""
                 INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
@@ -429,7 +441,7 @@ def resume_pending_action_after_login(uid: int, username: str):
             """, (
                 uid, username, dish_name, restaurant, location,
                 pending_feed_post.get("category") or "Food",
-                float(pending_feed_post.get("rating") or 8.5),
+                star_rating,
                 max(0, int(pending_feed_post.get("calories") or 0)),
                 max(0, int(pending_feed_post.get("protein") or 0)),
                 max(0, int(pending_feed_post.get("carbs") or 0)),
@@ -618,6 +630,7 @@ def enrich_posts(conn, rows, uid):
 
     for p in posts:
         pid = p["id"]
+        p["rating"] = normalize_star_rating(p.get("rating"), default=4.5)
         p["likes"] = like_counts.get(pid, 0)
         p["is_liked"] = pid in user_likes
         p["is_saved"] = pid in user_saves
@@ -938,6 +951,30 @@ def estimate_quick_meal_ai(description: str):
         "carbs": max(0, int(round(float(data.get("carbs") or 0)))),
         "fat": max(0, int(round(float(data.get("fat") or 0)))),
         "assumption": (data.get("assumption") or "").strip()[:140],
+    }
+
+
+def estimate_ingredient_ai(description: str):
+    if not client:
+        return {"cal": 100, "protein": 4, "carbs": 12, "fat": 4}
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        response_format={"type": "json_object"},
+        max_tokens=140,
+        messages=[{
+            "role": "user",
+            "content": (
+                f"Estimate realistic calories and macros for a single serving/unit of this ingredient or side: '{description}'. "
+                "Return ONLY JSON: {\"cal\": 120, \"protein\": 5, \"carbs\": 14, \"fat\": 4}"
+            )
+        }]
+    )
+    data = json.loads(response.choices[0].message.content)
+    return {
+        "cal": max(0, int(round(float(data.get("cal") or 0)))),
+        "protein": max(0, int(round(float(data.get("protein") or 0)))),
+        "carbs": max(0, int(round(float(data.get("carbs") or 0)))),
+        "fat": max(0, int(round(float(data.get("fat") or 0)))),
     }
 
 
@@ -1298,6 +1335,16 @@ def quick_log(meal_id):
     return redirect(url_for("tracker"))
 
 
+@app.route("/api/nearby-restaurants")
+def api_nearby_restaurants():
+    lat = request.args.get("lat", type=float)
+    lng = request.args.get("lng", type=float)
+    if lat is None or lng is None:
+        return jsonify({"places": []})
+    places = find_nearby_restaurants_places(lat, lng, radius_meters=3000.0, limit=6)
+    return jsonify({"places": places})
+
+
 @app.route("/search-restaurants")
 def search_restaurants():
     q = request.args.get("rest_q", "").strip()
@@ -1608,13 +1655,32 @@ def add_ingredient():
         "photo_url": "", "photo_filepath": "", "ai_enhanced": False,
         "meal_slot": default_meal_slot(), "multiplier": 1.0, "ingredients": []
     })
+    ing_name = (request.form.get("name") or "").strip() or "Extra Item"
+    raw_cal = request.form.get("cal")
+    raw_pro = request.form.get("protein")
+    raw_carbs = request.form.get("carbs")
+    raw_fat = request.form.get("fat")
+
+    if raw_cal is None or str(raw_cal).strip() == "":
+        allowed, _ = check_and_record_ai_quota()
+        est = estimate_ingredient_ai(ing_name) if allowed else {"cal": 100, "protein": 4, "carbs": 12, "fat": 4}
+        cal_val = est["cal"]
+        pro_val = int(round(float(raw_pro))) if raw_pro not in (None, "") else est["protein"]
+        carbs_val = int(round(float(raw_carbs))) if raw_carbs not in (None, "") else est["carbs"]
+        fat_val = int(round(float(raw_fat))) if raw_fat not in (None, "") else est["fat"]
+    else:
+        cal_val = max(0, int(round(float(raw_cal or 0))))
+        pro_val = max(0, int(round(float(raw_pro or 0))))
+        carbs_val = max(0, int(round(float(raw_carbs or 0))))
+        fat_val = max(0, int(round(float(raw_fat or 0))))
+
     meal["ingredients"].append({
-        "name": request.form.get("name"),
+        "name": ing_name,
         "qty": 1,
-        "unit_cal": int(request.form.get("cal", 0)),
-        "unit_protein": int(request.form.get("protein", 0)),
-        "unit_carbs": int(request.form.get("carbs", 0)),
-        "unit_fat": int(request.form.get("fat", 0)),
+        "unit_cal": cal_val,
+        "unit_protein": pro_val,
+        "unit_carbs": carbs_val,
+        "unit_fat": fat_val,
         "checked": True,
     })
     session["current_meal"] = meal
@@ -1664,13 +1730,14 @@ def save_meal():
             q_str = quote(f"{restaurant} {location}")
             website = request.form.get("website", "").strip() or meal.get("website") or f"https://www.google.com/maps/search/?api=1&query={q_str}"
             directions_url = f"https://www.google.com/maps/dir/?api=1&destination={q_str}"
+            star_rating = normalize_star_rating(request.form.get("rating"), default=4.5)
             conn.execute("""
                 INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 uid, session.get("username", "You"), dish_name, restaurant, location,
                 request.form.get("category") or meal.get("category", "Food"),
-                float(request.form.get("rating") or 8.5),
+                star_rating,
                 total_cal, total_pro, total_carbs, total_fat,
                 meal["photo_url"].split("?")[0], website, directions_url,
                 meal.get("lat"), meal.get("lng")
@@ -1764,6 +1831,7 @@ def api_post_to_feed():
     location = (payload.get("location") or "").strip() or "Nearby"
     q_str = quote(f"{restaurant} {location}")
     photo_url = (payload.get("photo_url") or "").strip() or "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&q=80"
+    star_rating = normalize_star_rating(payload.get("rating"), default=4.5)
 
     with get_db() as conn:
         conn.execute("""
@@ -1772,7 +1840,7 @@ def api_post_to_feed():
         """, (
             uid, session.get("username", "You"), dish_name, restaurant, location,
             payload.get("category") or "Food",
-            float(payload.get("rating") or 8.5),
+            star_rating,
             max(0, int(payload.get("calories") or 0)),
             max(0, int(payload.get("protein") or 0)),
             max(0, int(payload.get("carbs") or 0)),
@@ -2049,20 +2117,35 @@ def update_weight():
     return redirect(request.referrer or url_for("tracker", date=date_str))
 
 
-@app.route("/tracker/update/<int:meal_id>", methods=["POST"])
-@login_required
+@app.route("/tracker/update/<meal_id>", methods=["POST"])
 def update_logged_meal(meal_id):
-    with get_db() as conn:
-        conn.execute("""
-            UPDATE daily_log SET calories = ?, protein = ?, carbs = ?, fat = ? WHERE id = ? AND user_id = ?
-        """, (
-            max(0, int(request.form.get("calories", 0))),
-            max(0, int(request.form.get("protein", 0))),
-            max(0, int(request.form.get("carbs", 0))),
-            max(0, int(request.form.get("fat", 0))),
-            meal_id, current_user_id()
-        ))
-        conn.commit()
+    uid = current_user_id()
+    cal_val = max(0, int(request.form.get("calories", 0)))
+    pro_val = max(0, int(request.form.get("protein", 0)))
+    carbs_val = max(0, int(request.form.get("carbs", 0)))
+    fat_val = max(0, int(request.form.get("fat", 0)))
+
+    if uid:
+        try:
+            meal_int_id = int(meal_id)
+        except (TypeError, ValueError):
+            return redirect(request.referrer or url_for("tracker"))
+        with get_db() as conn:
+            conn.execute("""
+                UPDATE daily_log SET calories = ?, protein = ?, carbs = ?, fat = ? WHERE id = ? AND user_id = ?
+            """, (cal_val, pro_val, carbs_val, fat_val, meal_int_id, uid))
+            conn.commit()
+    else:
+        date_str = request.form.get("log_date") or datetime.now().strftime("%Y-%m-%d")
+        all_guest = session.get("guest_lite_entries") or {}
+        if date_str in all_guest:
+            for item in all_guest[date_str]:
+                if str(item.get("id")) == str(meal_id):
+                    item["calories"] = cal_val
+                    item["protein"] = pro_val
+                    item["carbs"] = carbs_val
+                    item["fat"] = fat_val
+            session["guest_lite_entries"] = all_guest
     return redirect(request.referrer or url_for("tracker"))
 
 
