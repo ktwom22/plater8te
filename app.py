@@ -54,6 +54,39 @@ ADMIN_USERNAMES = {
 
 SEO_NOINDEX_PATHS = {"/login", "/register", "/tracker", "/log", "/my-plates", "/admin-tracker"}
 
+BOT_USER_AGENT_TOKENS = (
+    "bot",
+    "crawler",
+    "spider",
+    "slurp",
+    "bingpreview",
+    "googlebot",
+    "bingbot",
+    "yandexbot",
+    "duckduckbot",
+    "baiduspider",
+    "facebookexternalhit",
+    "twitterbot",
+    "linkedinbot",
+    "whatsapp",
+    "telegrambot",
+    "discordbot",
+    "applebot",
+    "semrushbot",
+    "ahrefsbot",
+    "mj12bot",
+    "dotbot",
+    "uptimerobot",
+    "pingdom",
+    "headlesschrome",
+    "playwright",
+    "puppeteer",
+    "curl/",
+    "python-requests",
+    "python-httpx",
+    "go-http-client",
+)
+
 # Simple in-memory rate tracker per session/IP for guest AI calls
 GUEST_AI_USAGE = {}
 GUEST_AI_LIMIT_PER_HOUR = 15
@@ -257,6 +290,13 @@ init_db()
 
 
 # --- AUTH, ANALYTICS & SEO HELPERS ---
+def is_bot_request() -> bool:
+    ua = (request.headers.get("User-Agent") or "").strip().lower()
+    if not ua:
+        return True
+    return any(token in ua for token in BOT_USER_AGENT_TOKENS)
+
+
 def current_user_id():
     return session.get("user_id")
 
@@ -276,6 +316,8 @@ def get_or_create_visitor_ids():
 
 
 def log_engagement_event(event_name: str, target_label: str = "", path: str = ""):
+    if is_bot_request():
+        return
     visitor_id = get_or_create_visitor_ids()
     session_id = session.get("analytics_session_id") or uuid.uuid4().hex
     uid = current_user_id()
@@ -310,6 +352,32 @@ def canonical_url_for_request():
             return f"{base_url}/?category={quote(cat)}"
         return f"{base_url}/"
     return f"{base_url}{request.path}"
+
+
+def seo_meta_for_request():
+    cat = request.args.get("category", "").strip()
+    loc = request.args.get("location", "").strip()
+    base_url = get_site_base_url()
+
+    if request.path == "/" and cat and loc:
+        title = f"{cat} in {loc.title()} — Calories, Macros & Reviews | PlateMap"
+        desc = f"Find {cat.lower()} plates near {loc.title()} with calorie and macro breakdowns, 1–5 star ratings, directions, and 1-tap logging on PlateMap."
+    elif request.path == "/" and cat:
+        title = f"Best {cat} Plates, Calories & Macros | PlateMap"
+        desc = f"Browse {cat.lower()} dishes with estimated calories, protein, carbs, fat, restaurant directions, and 1-tap meal tracking on PlateMap."
+    elif request.path == "/" and loc:
+        title = f"Restaurant Plates & Macros in {loc.title()} | PlateMap"
+        desc = f"Discover local restaurant meals in {loc.title()} filtered to fit your remaining daily calorie and macro goals on PlateMap."
+    else:
+        title = "PlateMap — Discover Local Restaurant Plates, Calories & Macros"
+        desc = "Discover real restaurant plates within 5 miles, filter by remaining calories and macros, rate dishes 1–5 stars, and log meals in one tap."
+
+    return {
+        "meta_title": title,
+        "meta_description": desc,
+        "og_url": canonical_url_for_request(),
+        "og_image": f"{base_url}/static/og-platemap.png",
+    }
 
 
 def normalize_star_rating(raw_val, default=4.5):
@@ -469,6 +537,9 @@ def track_page_view():
         return
     if request.headers.get("HX-Request"):
         return
+    if is_bot_request():
+        session["last_view_id"] = None
+        return
 
     visitor_id = get_or_create_visitor_ids()
     view_session_id = uuid.uuid4().hex
@@ -516,20 +587,21 @@ def robots_txt():
 @app.route("/sitemap.xml")
 def sitemap_xml():
     base_url = get_site_base_url()
+    today_iso = datetime.now().strftime("%Y-%m-%d")
     categories = ["Burgers", "Wings", "Ramen", "Breakfast", "Tacos", "Salad"]
 
-    urls = [
-        f"<url><loc>{base_url}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>"
+    entries = [
+        f"  <url><loc>{base_url}/</loc><lastmod>{today_iso}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>"
     ]
     for cat in categories:
-        urls.append(
-            f"<url><loc>{base_url}/?category={quote(cat)}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>"
+        entries.append(
+            f"  <url><loc>{base_url}/?category={quote(cat)}</loc><lastmod>{today_iso}</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>"
         )
 
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-        + "\n".join(urls)
+        + "\n".join(entries)
         + "\n</urlset>\n"
     )
     return Response(xml, mimetype="application/xml")
@@ -1019,6 +1091,7 @@ def inject_user_and_seo_context():
         "site_base_url": base_url,
         "canonical_url": canonical_url_for_request(),
         "seo_noindex": noindex,
+        **seo_meta_for_request(),
     }
 
     today = datetime.now().strftime("%Y-%m-%d")
@@ -2232,6 +2305,9 @@ def delete_logged_meal(meal_id):
 # --- ANALYTICS BEACON & ADMIN DASHBOARD ---
 @app.route("/analytics/ping", methods=["POST"])
 def analytics_ping():
+    if is_bot_request():
+        return ("", 204)
+
     data = request.get_json(silent=True)
     if not data and request.form:
         try:
