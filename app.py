@@ -2074,12 +2074,16 @@ def toggle_favorite(meal_id):
     return redirect(request.referrer or url_for("tracker"))
 
 
-@app.route("/tracker/delete/<int:meal_id>", methods=["POST"])
+@app.route("/tracker/delete/<meal_id>", methods=["POST"])
 def delete_logged_meal(meal_id):
     uid = current_user_id()
     if uid:
+        try:
+            meal_int_id = int(meal_id)
+        except (TypeError, ValueError):
+            return redirect(request.referrer or url_for("tracker"))
         with get_db() as conn:
-            conn.execute("DELETE FROM daily_log WHERE id = ? AND user_id = ?", (meal_id, uid))
+            conn.execute("DELETE FROM daily_log WHERE id = ? AND user_id = ?", (meal_int_id, uid))
             conn.commit()
     else:
         date_str = request.form.get("log_date") or datetime.now().strftime("%Y-%m-%d")
