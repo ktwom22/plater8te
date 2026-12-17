@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta
 from functools import wraps
@@ -14,6 +15,7 @@ from flask import (
     Flask,
     Response,
     flash,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -48,6 +50,10 @@ ADMIN_USERNAMES = {
 }
 
 SEO_NOINDEX_PATHS = {"/login", "/register", "/tracker", "/log", "/my-plates", "/admin-tracker"}
+
+# Simple in-memory rate tracker per session/IP for guest AI calls
+GUEST_AI_USAGE = {}
+GUEST_AI_LIMIT_PER_HOUR = 15
 
 
 # --- SQLITE DATABASE SETUP ---
@@ -201,7 +207,6 @@ def init_db():
             except sqlite3.OperationalError:
                 pass
 
-        # Migrate legacy daily_metrics table if it lacks user_id
         metrics_cols = [r["name"] for r in conn.execute("PRAGMA table_info(daily_metrics)").fetchall()]
         if metrics_cols and "user_id" not in metrics_cols:
             conn.execute("ALTER TABLE daily_metrics RENAME TO daily_metrics_old")
@@ -308,9 +313,136 @@ def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if not current_user_id():
+            if request.headers.get("HX-Request") or request.is_json:
+                return jsonify({"auth_required": True, "login_url": url_for("login", next=request.path)}), 401
             return redirect(url_for("login", next=request.path))
         return f(*args, **kwargs)
     return decorated
+
+
+def check_and_record_ai_quota():
+    """Limits guest AI calls so unauthenticated visitors cannot run up API costs."""
+    if current_user_id():
+        return True, None
+
+    vid = get_or_create_visitor_ids()
+    now = time.time()
+    window = 3600
+    key = f"{vid}:{request.remote_addr or 'unknown'}"
+    timestamps = [t for t in GUEST_AI_USAGE.get(key, []) if now - t < window]
+    if len(timestamps) >= GUEST_AI_LIMIT_PER_HOUR:
+        return False, "Guest AI quick-add limit reached for this hour. Log in for unlimited tracking."
+    timestamps.append(now)
+    GUEST_AI_USAGE[key] = timestamps
+    return True, None
+
+
+def get_guest_lite_entries(date_str: str):
+    all_guest = session.get("guest_lite_entries") or {}
+    return list(all_guest.get(date_str, []))
+
+
+def add_guest_lite_entry(date_str: str, entry: dict):
+    all_guest = session.get("guest_lite_entries") or {}
+    day_list = list(all_guest.get(date_str, []))
+    day_list.insert(0, entry)
+    all_guest[date_str] = day_list[:50]
+    session["guest_lite_entries"] = all_guest
+
+
+def migrate_guest_entries_to_user(uid: int):
+    all_guest = session.pop("guest_lite_entries", None) or {}
+    if not all_guest:
+        return
+    with get_db() as conn:
+        for d_str, items in all_guest.items():
+            for item in items:
+                conn.execute("""
+                    INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
+                    VALUES (?, ?, 'AI Quick Add', ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    uid,
+                    item.get("name", "Quick Meal"),
+                    item.get("meal_slot") or default_meal_slot(),
+                    max(0, int(item.get("calories") or 0)),
+                    max(0, int(item.get("protein") or 0)),
+                    max(0, int(item.get("carbs") or 0)),
+                    max(0, int(item.get("fat") or 0)),
+                    d_str,
+                    item.get("log_time") or datetime.now().strftime("%I:%M %p"),
+                ))
+        conn.commit()
+
+
+def resume_pending_action_after_login(uid: int, username: str):
+    migrate_guest_entries_to_user(uid)
+
+    pending_meal = session.pop("pending_meal_save", None)
+    if pending_meal:
+        meal_data = pending_meal.get("meal") or {}
+        form_data = pending_meal.get("form") or {}
+        total_cal, total_pro, total_carbs, total_fat = get_totals(meal_data)
+        dish_name = (form_data.get("dish_name") or "").strip() or meal_data.get("name") or "Logged Meal"
+        restaurant = (form_data.get("restaurant") or "").strip() or meal_data.get("restaurant") or "At Home"
+        meal_slot = form_data.get("meal_slot") or meal_data.get("meal_slot") or default_meal_slot()
+        shared_public = form_data.get("share_public") == "on" and bool(meal_data.get("photo_url"))
+
+        with get_db() as conn:
+            conn.execute("""
+                INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                uid, dish_name, restaurant, meal_slot,
+                total_cal, total_pro, total_carbs, total_fat,
+                datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p")
+            ))
+            if shared_public:
+                location = (form_data.get("location") or "").strip() or meal_data.get("location") or "Nearby"
+                q_str = quote(f"{restaurant} {location}")
+                website = (form_data.get("website") or "").strip() or meal_data.get("website") or f"https://www.google.com/maps/search/?api=1&query={q_str}"
+                directions_url = f"https://www.google.com/maps/dir/?api=1&destination={q_str}"
+                conn.execute("""
+                    INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    uid, username, dish_name, restaurant, location,
+                    form_data.get("category") or meal_data.get("category", "Food"),
+                    float(form_data.get("rating") or 8.5),
+                    total_cal, total_pro, total_carbs, total_fat,
+                    meal_data["photo_url"].split("?")[0], website, directions_url,
+                    meal_data.get("lat"), meal_data.get("lng")
+                ))
+            conn.commit()
+        return url_for("tracker")
+
+    pending_feed_post = session.pop("pending_feed_post", None)
+    if pending_feed_post:
+        dish_name = (pending_feed_post.get("name") or "").strip() or "Shared Plate"
+        restaurant = (pending_feed_post.get("restaurant") or "").strip() or "PlateMap"
+        location = (pending_feed_post.get("location") or "").strip() or "Nearby"
+        q_str = quote(f"{restaurant} {location}")
+        photo_url = (pending_feed_post.get("photo_url") or "").strip() or "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&q=80"
+        with get_db() as conn:
+            conn.execute("""
+                INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                uid, username, dish_name, restaurant, location,
+                pending_feed_post.get("category") or "Food",
+                float(pending_feed_post.get("rating") or 8.5),
+                max(0, int(pending_feed_post.get("calories") or 0)),
+                max(0, int(pending_feed_post.get("protein") or 0)),
+                max(0, int(pending_feed_post.get("carbs") or 0)),
+                max(0, int(pending_feed_post.get("fat") or 0)),
+                photo_url.split("?")[0],
+                f"https://www.google.com/maps/search/?api=1&query={q_str}",
+                f"https://www.google.com/maps/dir/?api=1&destination={q_str}",
+                None, None,
+            ))
+            conn.commit()
+        return url_for("feed")
+
+    return None
 
 
 @app.before_request
@@ -395,6 +527,7 @@ def uploaded_media(filename):
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    next_url = request.args.get("next") or request.form.get("next")
     if request.method == "POST":
         username = request.form.get("username", "").strip().lower()
         password = request.form.get("password", "")
@@ -404,19 +537,21 @@ def login():
             session["user_id"] = user["id"]
             session["username"] = user["username"]
             log_engagement_event("login", username, "/login")
-            return redirect(request.args.get("next") or url_for("feed"))
+            resumed_url = resume_pending_action_after_login(user["id"], user["username"])
+            return redirect(resumed_url or next_url or url_for("feed"))
         flash("Invalid username or password.")
-    return render_template("auth.html", mode="login")
+    return render_template("auth.html", mode="login", next_url=next_url or "")
 
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
+    next_url = request.args.get("next") or request.form.get("next")
     if request.method == "POST":
         username = request.form.get("username", "").strip().lower()
         password = request.form.get("password", "")
         if len(username) < 2 or len(password) < 4:
             flash("Username (2+ chars) and password (4+ chars) required.")
-            return render_template("auth.html", mode="register")
+            return render_template("auth.html", mode="register", next_url=next_url or "")
         try:
             with get_db() as conn:
                 cur = conn.execute(
@@ -424,13 +559,15 @@ def register():
                     (username, generate_password_hash(password))
                 )
                 conn.commit()
-                session["user_id"] = cur.lastrowid
+                uid = cur.lastrowid
+                session["user_id"] = uid
                 session["username"] = username
             log_engagement_event("register", username, "/register")
-            return redirect(url_for("feed"))
+            resumed_url = resume_pending_action_after_login(uid, username)
+            return redirect(resumed_url or next_url or url_for("feed"))
         except sqlite3.IntegrityError:
             flash("That username is already taken.")
-    return render_template("auth.html", mode="register")
+    return render_template("auth.html", mode="register", next_url=next_url or "")
 
 
 @app.route("/logout")
@@ -605,6 +742,41 @@ def analyze_dish_with_vision(filepath: str, restaurant_info=None):
     return json.loads(response.choices[0].message.content)
 
 
+def estimate_quick_meal_ai(description: str):
+    if not client:
+        raise RuntimeError("OPENAI_API_KEY is missing from your .env file.")
+
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        response_format={"type": "json_object"},
+        messages=[{
+            "role": "user",
+            "content": f"""
+            Estimate calories and macros for this meal entry: "{description}".
+            If exact portions aren't specified, use realistic standard portions and note your assumption briefly.
+            Return ONLY valid JSON with this exact structure:
+            {{
+              "name": "Clean meal title",
+              "calories": 450,
+              "protein": 28,
+              "carbs": 42,
+              "fat": 16,
+              "assumption": "Short note on assumed serving size"
+            }}
+            """
+        }],
+    )
+    data = json.loads(response.choices[0].message.content)
+    return {
+        "name": (data.get("name") or description).strip()[:120],
+        "calories": max(0, int(round(float(data.get("calories") or 0)))),
+        "protein": max(0, int(round(float(data.get("protein") or 0)))),
+        "carbs": max(0, int(round(float(data.get("carbs") or 0)))),
+        "fat": max(0, int(round(float(data.get("fat") or 0)))),
+        "assumption": (data.get("assumption") or "").strip()[:140],
+    }
+
+
 def get_totals(meal):
     mult = float(meal.get("multiplier", 1.0))
     ingredients = meal.get("ingredients", [])
@@ -638,27 +810,30 @@ def inject_user_and_seo_context():
         "seo_noindex": noindex,
     }
 
+    today = datetime.now().strftime("%Y-%m-%d")
     if not uid:
+        guest_cal = sum(int(i.get("calories") or 0) for i in get_guest_lite_entries(today))
         return {
             **seo_defaults,
             "current_user": None,
             "is_admin": False,
-            "daily_calories": 0,
+            "daily_calories": guest_cal,
             "daily_goal": 2000,
-            "remaining_calories": 2000,
+            "remaining_calories": max(0, 2000 - guest_cal),
         }
-    today = datetime.now().strftime("%Y-%m-%d")
+
     with get_db() as conn:
         user = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         if not user:
             session.clear()
+            guest_cal = sum(int(i.get("calories") or 0) for i in get_guest_lite_entries(today))
             return {
                 **seo_defaults,
                 "current_user": None,
                 "is_admin": False,
-                "daily_calories": 0,
+                "daily_calories": guest_cal,
                 "daily_goal": 2000,
-                "remaining_calories": 2000,
+                "remaining_calories": max(0, 2000 - guest_cal),
             }
         cal = conn.execute(
             "SELECT COALESCE(SUM(calories), 0) FROM daily_log WHERE user_id = ? AND log_date = ?",
@@ -684,6 +859,7 @@ def feed():
     user_lat = request.args.get("lat", type=float)
     user_lng = request.args.get("lng", type=float)
     uid = current_user_id()
+    today = datetime.now().strftime("%Y-%m-%d")
 
     with get_db() as conn:
         rows = conn.execute("SELECT * FROM public_feed ORDER BY id DESC").fetchall()
@@ -691,13 +867,15 @@ def feed():
 
         remaining_cal = 2000
         if uid:
-            today = datetime.now().strftime("%Y-%m-%d")
             u = conn.execute("SELECT daily_goal FROM users WHERE id = ?", (uid,)).fetchone()
             logged = conn.execute(
                 "SELECT COALESCE(SUM(calories), 0) FROM daily_log WHERE user_id = ? AND log_date = ?",
                 (uid, today)
             ).fetchone()[0]
             remaining_cal = max(0, (u["daily_goal"] if u else 2000) - logged)
+        else:
+            guest_cal = sum(int(i.get("calories") or 0) for i in get_guest_lite_entries(today))
+            remaining_cal = max(0, 2000 - guest_cal)
 
     if q:
         posts = [p for p in posts if q in p["location"].lower() or q in p["dish"].lower() or q in p["restaurant"].lower()]
@@ -831,29 +1009,43 @@ def delete_post(post_id):
 
 
 @app.route("/feed/log/<int:post_id>", methods=["POST"])
-@login_required
 def log_from_feed(post_id):
+    uid = current_user_id()
     dish_label = f"post:{post_id}"
     with get_db() as conn:
         post = conn.execute("SELECT * FROM public_feed WHERE id = ?", (post_id,)).fetchone()
         if post:
             dish_label = post["dish"]
-            conn.execute("""
-                INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                current_user_id(), post["dish"], post["restaurant"], default_meal_slot(),
-                post["calories"], post["protein"], post["carbs"], post["fat"],
-                datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p")
-            ))
-            conn.commit()
+            if uid:
+                conn.execute("""
+                    INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    uid, post["dish"], post["restaurant"], default_meal_slot(),
+                    post["calories"], post["protein"], post["carbs"], post["fat"],
+                    datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p")
+                ))
+                conn.commit()
+            else:
+                today = datetime.now().strftime("%Y-%m-%d")
+                add_guest_lite_entry(today, {
+                    "id": uuid.uuid4().hex,
+                    "name": post["dish"],
+                    "restaurant": post["restaurant"],
+                    "meal_slot": default_meal_slot(),
+                    "calories": int(post["calories"] or 0),
+                    "protein": int(post["protein"] or 0),
+                    "carbs": int(post["carbs"] or 0),
+                    "fat": int(post["fat"] or 0),
+                    "log_time": datetime.now().strftime("%I:%M %p"),
+                    "assumption": f"From {post['restaurant']}",
+                })
     log_engagement_event("log_from_feed", dish_label, "/")
     return redirect(url_for("tracker"))
 
 
-# --- LOG PAGE, BARCODE LOOKUP, RECENT MEALS & RECIPES ---
+# --- LOG PAGE, BARCODE LOOKUP, RECENT MEALS & RECIPES (OPEN TO GUESTS) ---
 @app.route("/log")
-@login_required
 def log_page():
     uid = current_user_id()
     session["current_meal"] = {
@@ -862,18 +1054,20 @@ def log_page():
         "meal_slot": default_meal_slot(), "multiplier": 1.0,
         "lat": None, "lng": None, "ingredients": [],
     }
-    with get_db() as conn:
-        favorites = conn.execute(
-            "SELECT * FROM daily_log WHERE user_id = ? AND is_favorite = 1 GROUP BY name ORDER BY id DESC LIMIT 6", (uid,)
-        ).fetchall()
-        recents = conn.execute(
-            "SELECT * FROM daily_log WHERE user_id = ? GROUP BY name ORDER BY id DESC LIMIT 6", (uid,)
-        ).fetchall()
+    favorites = []
+    recents = []
+    if uid:
+        with get_db() as conn:
+            favorites = conn.execute(
+                "SELECT * FROM daily_log WHERE user_id = ? AND is_favorite = 1 GROUP BY name ORDER BY id DESC LIMIT 6", (uid,)
+            ).fetchall()
+            recents = conn.execute(
+                "SELECT * FROM daily_log WHERE user_id = ? GROUP BY name ORDER BY id DESC LIMIT 6", (uid,)
+            ).fetchall()
     return render_template("log.html", favorites=favorites, recents=recents)
 
 
 @app.route("/lookup-barcode", methods=["POST"])
-@login_required
 def lookup_barcode():
     code = request.form.get("barcode", "").strip()
     if not code:
@@ -909,20 +1103,22 @@ def lookup_barcode():
 
 
 @app.route("/quick-log/<int:meal_id>", methods=["POST"])
-@login_required
 def quick_log(meal_id):
+    uid = current_user_id()
+    if not uid:
+        return redirect(url_for("login", next=url_for("log_page")))
     scale = float(request.form.get("scale", 1.0))
     label = " (Leftovers)" if scale < 1.0 else ""
     logged_name = f"meal:{meal_id}"
     with get_db() as conn:
-        m = conn.execute("SELECT * FROM daily_log WHERE id = ? AND user_id = ?", (meal_id, current_user_id())).fetchone()
+        m = conn.execute("SELECT * FROM daily_log WHERE id = ? AND user_id = ?", (meal_id, uid)).fetchone()
         if m:
             logged_name = f"{m['name']}{label}"
             conn.execute("""
                 INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time, is_favorite)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                current_user_id(), logged_name, m["restaurant"], default_meal_slot(),
+                uid, logged_name, m["restaurant"], default_meal_slot(),
                 int(round(m["calories"] * scale)), int(round(m["protein"] * scale)),
                 int(round(m["carbs"] * scale)), int(round(m["fat"] * scale)),
                 datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%I:%M %p"), m["is_favorite"]
@@ -933,7 +1129,6 @@ def quick_log(meal_id):
 
 
 @app.route("/search-restaurants")
-@login_required
 def search_restaurants():
     q = request.args.get("rest_q", "").strip()
     if len(q) < 2:
@@ -980,59 +1175,66 @@ def search_restaurants():
 
 
 @app.route("/search-meals")
-@login_required
 def search_meals():
     q = request.args.get("q", "").strip()
     if len(q) < 2:
         return ""
     uid = current_user_id()
-    with get_db() as conn:
-        rows = conn.execute(
-            "SELECT name FROM meal_templates WHERE user_id = ? AND LOWER(name) LIKE ?",
-            (uid, f"%{q.lower()}%")
-        ).fetchall()
-    local_matches = [r["name"] for r in rows]
+    local_matches = []
+    if uid:
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT name FROM meal_templates WHERE user_id = ? AND LOWER(name) LIKE ?",
+                (uid, f"%{q.lower()}%")
+            ).fetchall()
+        local_matches = [r["name"] for r in rows]
 
     ai_matches = []
     if client:
-        try:
-            resp = client.chat.completions.create(
-                model="gpt-4o-mini",
-                response_format={"type": "json_object"},
-                max_tokens=100,
-                messages=[{
-                    "role": "user",
-                    "content": (
-                        f"User is typing a home meal to log calories: '{q}'. "
-                        "Predict 4 common, specific meal names. "
-                        "Return ONLY JSON: {\"suggestions\": [\"Meal 1\", \"Meal 2\", \"Meal 3\", \"Meal 4\"]}"
-                    )
-                }]
-            )
-            ai_matches = json.loads(resp.choices[0].message.content).get("suggestions", [])
-        except Exception:
-            ai_matches = []
+        allowed, _ = check_and_record_ai_quota()
+        if allowed:
+            try:
+                resp = client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    response_format={"type": "json_object"},
+                    max_tokens=100,
+                    messages=[{
+                        "role": "user",
+                        "content": (
+                            f"User is typing a home meal to log calories: '{q}'. "
+                            "Predict 4 common, specific meal names. "
+                            "Return ONLY JSON: {\"suggestions\": [\"Meal 1\", \"Meal 2\", \"Meal 3\", \"Meal 4\"]}"
+                        )
+                    }]
+                )
+                ai_matches = json.loads(resp.choices[0].message.content).get("suggestions", [])
+            except Exception:
+                ai_matches = []
     combined = list(dict.fromkeys(local_matches + ai_matches))[:5]
     return render_template("partials/meal_suggestions.html", matches=combined)
 
 
 @app.route("/select-meal", methods=["POST"])
-@login_required
 def select_meal():
     meal_name = request.form.get("meal_name", "").strip()
     if not meal_name:
         return ""
     uid = current_user_id()
 
-    with get_db() as conn:
-        cached = conn.execute(
-            "SELECT ingredients_json FROM meal_templates WHERE user_id = ? AND name = ?",
-            (uid, meal_name)
-        ).fetchone()
+    cached = None
+    if uid:
+        with get_db() as conn:
+            cached = conn.execute(
+                "SELECT ingredients_json FROM meal_templates WHERE user_id = ? AND name = ?",
+                (uid, meal_name)
+            ).fetchone()
 
     if cached:
         ingredients = json.loads(cached["ingredients_json"])
     elif client:
+        allowed, err = check_and_record_ai_quota()
+        if not allowed:
+            return f"<p class='text-sm text-red-500'>{err}</p>"
         try:
             resp = client.chat.completions.create(
                 model="gpt-4o-mini",
@@ -1060,12 +1262,13 @@ def select_meal():
                 }
                 for item in data.get("ingredients", [])
             ]
-            with get_db() as conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO meal_templates (user_id, name, ingredients_json) VALUES (?, ?, ?)",
-                    (uid, meal_name, json.dumps(ingredients))
-                )
-                conn.commit()
+            if uid:
+                with get_db() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meal_templates (user_id, name, ingredients_json) VALUES (?, ?, ?)",
+                        (uid, meal_name, json.dumps(ingredients))
+                    )
+                    conn.commit()
         except Exception as e:
             return f"<p class='text-sm text-red-500'>Could not build checklist: {e}</p>"
     else:
@@ -1082,8 +1285,11 @@ def select_meal():
 
 
 @app.route("/analyze-photo", methods=["POST"])
-@login_required
 def analyze_photo():
+    allowed, err = check_and_record_ai_quota()
+    if not allowed:
+        return f"<p class='text-sm text-red-500'>{err}</p>"
+
     file = request.files.get("photo")
     if not file or not file.filename:
         return "<p class='text-sm text-red-500'>Please upload a photo first.</p>"
@@ -1154,10 +1360,10 @@ def analyze_photo():
 
 
 @app.route("/enhance-current-photo", methods=["POST"])
-@login_required
 def enhance_current_photo():
+    allowed, _ = check_and_record_ai_quota()
     meal = session.get("current_meal")
-    if meal and meal.get("photo_filepath") and os.path.exists(meal["photo_filepath"]):
+    if allowed and meal and meal.get("photo_filepath") and os.path.exists(meal["photo_filepath"]):
         if enhance_food_photo_ai(meal["photo_filepath"]):
             meal["ai_enhanced"] = True
             base_url = meal["photo_url"].split("?")[0]
@@ -1168,7 +1374,6 @@ def enhance_current_photo():
 
 
 @app.route("/toggle-ingredient/<int:idx>", methods=["POST"])
-@login_required
 def toggle_ingredient(idx):
     meal = session.get("current_meal", {"ingredients": []})
     if 0 <= idx < len(meal["ingredients"]):
@@ -1178,7 +1383,6 @@ def toggle_ingredient(idx):
 
 
 @app.route("/step-ingredient/<int:idx>/<delta>", methods=["POST"])
-@login_required
 def step_ingredient(idx, delta):
     meal = session.get("current_meal", {"ingredients": []})
     if 0 <= idx < len(meal["ingredients"]):
@@ -1189,7 +1393,6 @@ def step_ingredient(idx, delta):
 
 
 @app.route("/set-multiplier", methods=["POST"])
-@login_required
 def set_multiplier():
     meal = session.get("current_meal", {"ingredients": []})
     try:
@@ -1201,10 +1404,12 @@ def set_multiplier():
 
 
 @app.route("/search-ingredients")
-@login_required
 def search_ingredients():
     q = request.args.get("ing_q", "").strip()
     if len(q) < 2 or not client:
+        return ""
+    allowed, _ = check_and_record_ai_quota()
+    if not allowed:
         return ""
     try:
         resp = client.chat.completions.create(
@@ -1227,7 +1432,6 @@ def search_ingredients():
 
 
 @app.route("/add-ingredient", methods=["POST"])
-@login_required
 def add_ingredient():
     meal = session.get("current_meal", {
         "name": "Custom Meal", "restaurant": "At Home", "website": "", "category": "Home",
@@ -1248,7 +1452,6 @@ def add_ingredient():
 
 
 @app.route("/save-meal", methods=["POST"])
-@login_required
 def save_meal():
     meal = session.get("current_meal")
     if not meal:
@@ -1256,10 +1459,19 @@ def save_meal():
 
     uid = current_user_id()
     total_cal, total_pro, total_carbs, total_fat = get_totals(meal)
-    dish_name = request.form.get("dish_name", "").strip() or meal["name"]
+    dish_name = request.form.get("dish_name", "").strip() or meal.get("name") or "Logged Meal"
     restaurant = request.form.get("restaurant", "").strip() or meal.get("restaurant", "At Home")
     meal_slot = request.form.get("meal_slot") or default_meal_slot()
     shared_public = request.form.get("share_public") == "on" and bool(meal.get("photo_url"))
+
+    # Require login to post publicly or save permanent recipe/history; save pending state so nothing is lost
+    if not uid:
+        session["pending_meal_save"] = {
+            "meal": meal,
+            "form": request.form.to_dict(),
+        }
+        flash("Log in or create a free account to post to the feed and save your full meal log.")
+        return redirect(url_for("login", next=url_for("tracker")))
 
     with get_db() as conn:
         if request.form.get("save_recipe") == "on":
@@ -1280,7 +1492,7 @@ def save_meal():
 
         if shared_public:
             location = request.form.get("location", "").strip() or meal.get("location") or "Nearby"
-            q_str = requests.utils.quote(f"{restaurant} {location}")
+            q_str = quote(f"{restaurant} {location}")
             website = request.form.get("website", "").strip() or meal.get("website") or f"https://www.google.com/maps/search/?api=1&query={q_str}"
             directions_url = f"https://www.google.com/maps/dir/?api=1&destination={q_str}"
             conn.execute("""
@@ -1300,9 +1512,114 @@ def save_meal():
     return redirect(url_for("tracker"))
 
 
-# --- TRACKER + CALENDAR + 14-DAY TREND CHART ---
+@app.route("/api/quick-add-ai", methods=["POST"])
+def api_quick_add_ai():
+    payload = request.get_json(silent=True) or request.form or {}
+    query = (payload.get("query") or "").strip()
+    date_str = (payload.get("log_date") or datetime.now().strftime("%Y-%m-%d")).strip()
+    meal_slot = (payload.get("meal_slot") or default_meal_slot()).strip()
+
+    if not query:
+        return jsonify({"error": "Type a meal or food item first."}), 400
+
+    allowed, err = check_and_record_ai_quota()
+    if not allowed:
+        return jsonify({"error": err}), 429
+
+    try:
+        est = estimate_quick_meal_ai(query)
+    except Exception as e:
+        return jsonify({"error": f"Could not estimate meal: {e}"}), 502
+
+    now_time = datetime.now().strftime("%I:%M %p")
+    uid = current_user_id()
+
+    if uid:
+        with get_db() as conn:
+            cur = conn.execute("""
+                INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
+                VALUES (?, ?, 'AI Quick Add', ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                uid, est["name"], meal_slot,
+                est["calories"], est["protein"], est["carbs"], est["fat"],
+                date_str, now_time
+            ))
+            conn.commit()
+            entry_id = cur.lastrowid
+    else:
+        entry_id = uuid.uuid4().hex
+        add_guest_lite_entry(date_str, {
+            "id": entry_id,
+            "name": est["name"],
+            "restaurant": "AI Quick Add",
+            "meal_slot": meal_slot,
+            "calories": est["calories"],
+            "protein": est["protein"],
+            "carbs": est["carbs"],
+            "fat": est["fat"],
+            "log_date": date_str,
+            "log_time": now_time,
+            "assumption": est["assumption"],
+        })
+
+    log_engagement_event("ai_quick_add", est["name"], "/tracker")
+    return jsonify({
+        "entry": {
+            "id": entry_id,
+            "name": est["name"],
+            "calories": est["calories"],
+            "protein": est["protein"],
+            "carbs": est["carbs"],
+            "fat": est["fat"],
+            "meal_slot": meal_slot,
+            "log_time": now_time,
+            "assumption": est["assumption"],
+        },
+        "is_guest": uid is None,
+    })
+
+
+@app.route("/api/post-to-feed", methods=["POST"])
+def api_post_to_feed():
+    payload = request.get_json(silent=True) or request.form.to_dict() or {}
+    uid = current_user_id()
+    if not uid:
+        session["pending_feed_post"] = payload
+        return jsonify({
+            "auth_required": True,
+            "login_url": url_for("login", next=url_for("feed")),
+        }), 401
+
+    dish_name = (payload.get("name") or "").strip() or "Shared Plate"
+    restaurant = (payload.get("restaurant") or "").strip() or "PlateMap"
+    location = (payload.get("location") or "").strip() or "Nearby"
+    q_str = quote(f"{restaurant} {location}")
+    photo_url = (payload.get("photo_url") or "").strip() or "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&q=80"
+
+    with get_db() as conn:
+        conn.execute("""
+            INSERT INTO public_feed (user_id, author, dish, restaurant, location, category, rating, calories, protein, carbs, fat, photo_url, website, directions_url, lat, lng)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            uid, session.get("username", "You"), dish_name, restaurant, location,
+            payload.get("category") or "Food",
+            float(payload.get("rating") or 8.5),
+            max(0, int(payload.get("calories") or 0)),
+            max(0, int(payload.get("protein") or 0)),
+            max(0, int(payload.get("carbs") or 0)),
+            max(0, int(payload.get("fat") or 0)),
+            photo_url.split("?")[0],
+            f"https://www.google.com/maps/search/?api=1&query={q_str}",
+            f"https://www.google.com/maps/dir/?api=1&destination={q_str}",
+            None, None,
+        ))
+        conn.commit()
+    log_engagement_event("share_public_plate", dish_name, "/tracker")
+    return jsonify({"status": "posted", "redirect_url": url_for("feed")})
+
+
+# --- TRACKER + CALENDAR + 14-DAY TREND CHART (LITE FOR GUESTS, FULL FOR USERS) ---
 @app.route("/tracker")
-@login_required
 def tracker():
     uid = current_user_id()
     date_str = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
@@ -1324,42 +1641,58 @@ def tracker():
     prev_month_dt = first_of_month - timedelta(days=1)
     next_month_dt = (first_of_month + timedelta(days=32)).replace(day=1)
 
-    with get_db() as conn:
-        user = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-        if not user:
-            session.clear()
-            return redirect(url_for("login"))
+    if not uid:
+        daily_goal, protein_goal, carbs_goal, fat_goal = 2000, 150, 200, 65
+        meals = get_guest_lite_entries(date_str)
+        all_guest = session.get("guest_lite_entries") or {}
+        all_totals = {
+            d_k: sum(int(i.get("calories") or 0) for i in d_items)
+            for d_k, d_items in all_guest.items()
+        }
+        month_prefix = f"{cal_year:04d}-{cal_month:02d}-"
+        month_totals = {k: v for k, v in all_totals.items() if k.startswith(month_prefix)}
+        all_weights = {}
+        water_glasses = 0
+        weight = None
+    else:
+        with get_db() as conn:
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            if not user:
+                session.clear()
+                return redirect(url_for("tracker", date=date_str))
 
-        daily_goal = user["daily_goal"]
-        protein_goal = user["protein_goal"]
-        carbs_goal = user["carbs_goal"]
-        fat_goal = user["fat_goal"]
+            daily_goal = user["daily_goal"]
+            protein_goal = user["protein_goal"]
+            carbs_goal = user["carbs_goal"]
+            fat_goal = user["fat_goal"]
 
-        rows = conn.execute(
-            "SELECT * FROM daily_log WHERE user_id = ? AND log_date = ? ORDER BY id DESC", (uid, date_str)
-        ).fetchall()
-        metric = conn.execute(
-            "SELECT * FROM daily_metrics WHERE user_id = ? AND log_date = ?", (uid, date_str)
-        ).fetchone()
-        water_glasses = metric["water_glasses"] if metric else 0
-        weight = metric["weight"] if metric else None
+            rows = conn.execute(
+                "SELECT * FROM daily_log WHERE user_id = ? AND log_date = ? ORDER BY id DESC", (uid, date_str)
+            ).fetchall()
+            metric = conn.execute(
+                "SELECT * FROM daily_metrics WHERE user_id = ? AND log_date = ?", (uid, date_str)
+            ).fetchone()
+            water_glasses = metric["water_glasses"] if metric else 0
+            weight = metric["weight"] if metric else None
 
-        month_prefix = f"{cal_year:04d}-{cal_month:02d}-%"
-        month_rows = conn.execute(
-            "SELECT log_date, SUM(calories) as total_cal FROM daily_log WHERE user_id = ? AND log_date LIKE ? GROUP BY log_date",
-            (uid, month_prefix)
-        ).fetchall()
-        month_totals = {r["log_date"]: r["total_cal"] for r in month_rows}
+            month_prefix = f"{cal_year:04d}-{cal_month:02d}-%"
+            month_rows = conn.execute(
+                "SELECT log_date, SUM(calories) as total_cal FROM daily_log WHERE user_id = ? AND log_date LIKE ? GROUP BY log_date",
+                (uid, month_prefix)
+            ).fetchall()
+            month_totals = {r["log_date"]: r["total_cal"] for r in month_rows}
 
-        all_days = conn.execute(
-            "SELECT log_date, SUM(calories) as total_cal FROM daily_log WHERE user_id = ? GROUP BY log_date", (uid,)
-        ).fetchall()
-        all_totals = {r["log_date"]: r["total_cal"] for r in all_days}
+            all_days = conn.execute(
+                "SELECT log_date, SUM(calories) as total_cal FROM daily_log WHERE user_id = ? GROUP BY log_date", (uid,)
+            ).fetchall()
+            all_totals = {r["log_date"]: r["total_cal"] for r in all_days}
 
-        weight_rows = conn.execute(
-            "SELECT log_date, weight FROM daily_metrics WHERE user_id = ? AND weight IS NOT NULL", (uid,)
-        ).fetchall()
-        all_weights = {r["log_date"]: r["weight"] for r in weight_rows}
+            weight_rows = conn.execute(
+                "SELECT log_date, weight FROM daily_metrics WHERE user_id = ? AND weight IS NOT NULL", (uid,)
+            ).fetchall()
+            all_weights = {r["log_date"]: r["weight"] for r in weight_rows}
+
+        meals = [dict(r) for r in rows]
 
     chart_labels, chart_cals, chart_weights = [], [], []
     for i in range(13, -1, -1):
@@ -1400,18 +1733,19 @@ def tracker():
     logged_7 = [all_totals[d] for d in last_7 if d in all_totals]
     avg_7 = int(round(sum(logged_7) / len(logged_7))) if logged_7 else 0
 
-    meals = [dict(r) for r in rows]
     grouped = {slot: [] for slot in ["Breakfast", "Lunch", "Dinner", "Snack"]}
     for m in meals:
-        grouped.setdefault(m["meal_slot"], []).append(m)
+        slot = m.get("meal_slot") or "Lunch"
+        grouped.setdefault(slot, []).append(m)
 
-    total_cal = sum(m["calories"] for m in meals)
-    total_pro = sum(m["protein"] for m in meals)
-    total_carbs = sum(m["carbs"] for m in meals)
-    total_fat = sum(m["fat"] for m in meals)
+    total_cal = sum(int(m.get("calories") or 0) for m in meals)
+    total_pro = sum(int(m.get("protein") or 0) for m in meals)
+    total_carbs = sum(int(m.get("carbs") or 0) for m in meals)
+    total_fat = sum(int(m.get("fat") or 0) for m in meals)
 
     return render_template(
         "tracker.html",
+        is_guest=uid is None,
         grouped=grouped, total_count=len(meals),
         daily_calories=total_cal, daily_protein=total_pro, daily_carbs=total_carbs, daily_fat=total_fat,
         daily_goal=daily_goal, protein_goal=protein_goal, carbs_goal=carbs_goal, fat_goal=fat_goal,
@@ -1446,25 +1780,64 @@ def update_goal():
 
 
 @app.route("/tracker/quick-add", methods=["POST"])
-@login_required
 def tracker_quick_add():
+    uid = current_user_id()
     date_str = request.form.get("log_date") or datetime.now().strftime("%Y-%m-%d")
-    item_name = request.form.get("name", "Quick Entry").strip()
-    with get_db() as conn:
-        conn.execute("""
-            INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
-            VALUES (?, ?, 'Quick Add', ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            current_user_id(), item_name,
-            request.form.get("meal_slot") or default_meal_slot(),
-            max(0, int(request.form.get("calories") or 0)),
-            max(0, int(request.form.get("protein") or 0)),
-            max(0, int(request.form.get("carbs") or 0)),
-            max(0, int(request.form.get("fat") or 0)),
-            date_str, datetime.now().strftime("%I:%M %p")
-        ))
-        conn.commit()
-    log_engagement_event("quick_add", item_name, "/tracker")
+    item_name = request.form.get("name", "").strip()
+    meal_slot = request.form.get("meal_slot") or default_meal_slot()
+
+    if request.form.get("use_ai") == "1" and item_name:
+        allowed, err = check_and_record_ai_quota()
+        if not allowed:
+            flash(err)
+            return redirect(url_for("tracker", date=date_str))
+        try:
+            est = estimate_quick_meal_ai(item_name)
+            name_val = est["name"]
+            cal_val = est["calories"]
+            pro_val = est["protein"]
+            carbs_val = est["carbs"]
+            fat_val = est["fat"]
+        except Exception:
+            name_val = item_name
+            cal_val = max(0, int(request.form.get("calories") or 0))
+            pro_val = max(0, int(request.form.get("protein") or 0))
+            carbs_val = max(0, int(request.form.get("carbs") or 0))
+            fat_val = max(0, int(request.form.get("fat") or 0))
+    else:
+        name_val = item_name or "Quick Entry"
+        cal_val = max(0, int(request.form.get("calories") or 0))
+        pro_val = max(0, int(request.form.get("protein") or 0))
+        carbs_val = max(0, int(request.form.get("carbs") or 0))
+        fat_val = max(0, int(request.form.get("fat") or 0))
+
+    if uid:
+        with get_db() as conn:
+            conn.execute("""
+                INSERT INTO daily_log (user_id, name, restaurant, meal_slot, calories, protein, carbs, fat, log_date, log_time)
+                VALUES (?, ?, 'Quick Add', ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                uid, name_val, meal_slot,
+                cal_val, pro_val, carbs_val, fat_val,
+                date_str, datetime.now().strftime("%I:%M %p")
+            ))
+            conn.commit()
+    else:
+        add_guest_lite_entry(date_str, {
+            "id": uuid.uuid4().hex,
+            "name": name_val,
+            "restaurant": "Quick Add",
+            "meal_slot": meal_slot,
+            "calories": cal_val,
+            "protein": pro_val,
+            "carbs": carbs_val,
+            "fat": fat_val,
+            "log_date": date_str,
+            "log_time": datetime.now().strftime("%I:%M %p"),
+            "assumption": "",
+        })
+
+    log_engagement_event("quick_add", name_val, "/tracker")
     return redirect(url_for("tracker", date=date_str))
 
 
@@ -1534,11 +1907,18 @@ def toggle_favorite(meal_id):
 
 
 @app.route("/tracker/delete/<int:meal_id>", methods=["POST"])
-@login_required
 def delete_logged_meal(meal_id):
-    with get_db() as conn:
-        conn.execute("DELETE FROM daily_log WHERE id = ? AND user_id = ?", (meal_id, current_user_id()))
-        conn.commit()
+    uid = current_user_id()
+    if uid:
+        with get_db() as conn:
+            conn.execute("DELETE FROM daily_log WHERE id = ? AND user_id = ?", (meal_id, uid))
+            conn.commit()
+    else:
+        date_str = request.form.get("log_date") or datetime.now().strftime("%Y-%m-%d")
+        all_guest = session.get("guest_lite_entries") or {}
+        if date_str in all_guest:
+            all_guest[date_str] = [i for i in all_guest[date_str] if str(i.get("id")) != str(meal_id)]
+            session["guest_lite_entries"] = all_guest
     return redirect(request.referrer or url_for("tracker"))
 
 
